@@ -361,7 +361,11 @@
    unmutes it inside that same gesture — the song is already
    mid-play, so the sound simply comes out, no restart, no gap.
    The button toggles straight off audio.paused. Once the user
-   switches music off, nothing here ever turns it back on. */
+   switches music off, nothing here ever turns it back on — but a
+   pause the user never asked for (starting the camera and loading
+   the gesture model steal the audio session on many phones, and
+   the song dies mid-play) heals itself: see the self-healing
+   block below. */
 (function(){
   "use strict";
   var bgm = document.getElementById('bgm');
@@ -396,16 +400,82 @@
     });
     sync();
   }
-  bgm.addEventListener('play', sync);
-  bgm.addEventListener('pause', sync);
+  /* ---- self-healing ------------------------------------------------
+     Phones pause this element from OUTSIDE the page: starting the
+     camera / finishing the model load grabs the audio session on
+     many Android webviews and the song just stops mid-play, even
+     though nothing here asked it to. The user's own switch is the
+     ONLY pause that sticks — any other pause is treated as an
+     interruption and the song resumes itself (a few quick retries,
+     then a slow watchdog). If the platform re-pauses it instantly
+     again and again, healing stands down until the next real touch
+     instead of fighting the system forever. The watchdog also
+     retries the very first muted roll: under the engine's download
+     burst that first play() can be aborted, and without a retry
+     the page would stay silent until touched. */
+  var everPlayed = false;
+  var gestured = false;
+  var autoHeal = true;
+  var quickRepauses = 0;
+  var lastPlayAt = 0;
+  var resumeTimers = [];
+  function clearResume(){
+    for (var i = 0; i < resumeTimers.length; i++) clearTimeout(resumeTimers[i]);
+    resumeTimers = [];
+  }
+  function tryResume(){
+    if (off || !autoHeal || !bgm.paused || bgm.error) return;
+    if (everPlayed || gestured) playAudible();
+    else rollMuted();
+  }
+  function scheduleResume(){
+    clearResume();
+    if (off || !autoHeal) return;
+    var delays = [350, 1200, 3000, 6000];
+    for (var i = 0; i < delays.length; i++){
+      (function(ms){
+        resumeTimers.push(setTimeout(function(){
+          if (!document.hidden) tryResume();
+        }, ms));
+      })(delays[i]);
+    }
+  }
+  bgm.addEventListener('play', function(){
+    everPlayed = true;
+    lastPlayAt = performance.now();
+    clearResume();
+    sync();
+  });
+  bgm.addEventListener('pause', function(){
+    sync();
+    if (off) return;
+    if (lastPlayAt){
+      var since = performance.now() - lastPlayAt;
+      if (since < 800) quickRepauses++;
+      else if (since > 2500) quickRepauses = 0;
+    }
+    if (quickRepauses >= 3){ autoHeal = false; clearResume(); return; }
+    scheduleResume();
+  });
+  setInterval(function(){
+    if (off || !autoHeal || document.hidden) return;
+    if (bgm.paused) tryResume();
+  }, 4000);
+  document.addEventListener('visibilitychange', function(){
+    if (!document.hidden) tryResume();
+  });
 
   if (btn){
     btn.addEventListener('click', function(){
+      gestured = true;
+      autoHeal = true;
+      quickRepauses = 0;
       if (bgm.paused){
         off = false;
         playAudible();   /* play() fires synchronously inside this click */
       } else {
         off = true;
+        clearResume();
         try { bgm.pause(); } catch (e) {}
       }
       sync();
@@ -418,6 +488,9 @@
      answers them, so a button tap can never be unmuted by this
      listener and then flipped back off by its own click. */
   function firstTouch(e){
+    gestured = true;
+    autoHeal = true;
+    quickRepauses = 0;
     if (off) return;
     if (e && e.target && btn && (e.target === btn || (btn.contains && btn.contains(e.target)))) return;
     if (!bgm.paused && bgm.muted){
