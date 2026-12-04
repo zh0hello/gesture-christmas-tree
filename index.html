@@ -4,7 +4,6 @@
 <script>
 (function(){var of=window.fetch;window.fetch=function(input,init){var url=(typeof input==='string')?input:((input&&input.url)||'');var m=url.match(/(assets\/mediapipe\/(?:wasm\/[A-Za-z0-9_]+\.wasm|hand_landmarker\.task))(\?.*)?$/);if(!m){return of(input,init);}var base=m[1];var parts=[];var i=0;function finish(){if(!parts.length){return of(input,init);}var bin=atob(parts.join(''));var bytes=new Uint8Array(bin.length);for(var j=0;j<bin.length;j++){bytes[j]=bin.charCodeAt(j);}return new Response(bytes,{status:200,headers:{'Content-Type':base.slice(-5)==='.wasm'?'application/wasm':'application/octet-stream'}});}function next(){return of(base+'.b64.'+i).then(function(r){if(!r.ok){return finish();}return r.text().then(function(t){parts.push(t.trim());i++;return next();});}).catch(function(){return finish();});}return next();};})();
 </script>
-
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
@@ -45,7 +44,7 @@
 
   #hint{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 108px);
     text-align:center;font-size:15px;letter-spacing:.14em;color:var(--ink-dim);
-    pointer-events:none;z-index:5;transition:opacity .45s ease;padding:0 24px;line-height:1.7}
+    pointer-events:none;z-index:5;transition:opacity .45s ease;padding:0 92px;line-height:1.7}
   #hint.swap{opacity:0}
   #failDiag{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 158px);
     text-align:center;z-index:14;padding:0 28px;pointer-events:none}
@@ -268,8 +267,22 @@
     display:inline-flex;align-items:center;gap:7px;
     font-size:12px;letter-spacing:.18em;color:var(--gold)}
   #musicBtn svg{width:14px;height:14px;flex:none}
+  #musicBtn.playing{color:#ffd98a;border-color:rgba(255,205,110,.65);
+    box-shadow:0 0 14px rgba(255,190,90,.35),inset 0 0 8px rgba(255,205,110,.18)}
   #musicBtn.off{color:rgba(244,236,218,.5)}
   #musicBtn[disabled]{opacity:.38;color:rgba(244,236,218,.5);cursor:default}
+  /* Before the first touch the song is already rolling silently
+     (audible autoplay is policy-blocked); the button breathes a
+     soft gold glow as a quiet "sound is one tap away" cue. The
+     moment sound comes out the class is dropped and the steady
+     .playing gold takes over. Slow and low-contrast on purpose —
+     a hint, not an alarm. */
+  #musicBtn.awaiting{animation:musicBreath 2.8s ease-in-out infinite}
+  @keyframes musicBreath{
+    0%,100%{box-shadow:0 0 6px rgba(255,190,90,.08),inset 0 0 4px rgba(255,205,110,.05)}
+    50%{box-shadow:0 0 20px rgba(255,190,90,.48),inset 0 0 10px rgba(255,205,110,.24)}
+  }
+  @media (prefers-reduced-motion: reduce){ #musicBtn.awaiting{animation:none} }
 
   /* ---------- gesture legend ---------- */
   #gestureChip{position:fixed;left:14px;bottom:calc(env(safe-area-inset-bottom,0px) + 108px);z-index:8;
@@ -296,6 +309,7 @@
      so it can never sit on top of 圣诞快乐 */
   @media (max-width:420px){
     #modelStatus{top:calc(env(safe-area-inset-top,0px) + 92px)}
+    #hint{padding:0 84px;font-size:14px}
   }
 </style>
 </head>
@@ -335,17 +349,92 @@
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
   <span>音乐</span>
 </button>
-<audio id="bgm" preload="auto"></audio>
-<audio id="bgm2" preload="auto"></audio>
-<script src="assets/bgm-0.js"></script>
-<script src="assets/bgm-1.js"></script>
-<script src="assets/bgm-2.js"></script>
-<script src="assets/bgm-3.js"></script>
-<script src="assets/bgm-4.js"></script>
-<script src="assets/bgm-5.js"></script>
-<script src="assets/bgm-6.js"></script>
-<script src="assets/bgm-7.js"></script>
-<script>document.getElementById("bgm").src=window.__BGM_URI__;document.getElementById("bgm2").src=window.__BGM_URI__;</script>
+<audio id="bgm" preload="auto" loop playsinline></audio><script src="assets/bgm-0.js"></script><script src="assets/bgm-1.js"></script><script src="assets/bgm-2.js"></script><script src="assets/bgm-3.js"></script><script src="assets/bgm-4.js"></script><script src="assets/bgm-5.js"></script><script src="assets/bgm-6.js"></script><script src="assets/bgm-7.js"></script><script>document.getElementById("bgm").src=window.__BGM_URI__;</script>
+<script>
+/* Background music — standalone on purpose, wired at parse time in
+   its own script tag so nothing in the 3D / gesture code (or an
+   error in it) can ever block the music. This is the minimal
+   known-good shape: one <audio> element, native loop, volume 0.3.
+   On load it tries to play WITH sound; browsers refuse that
+   without a gesture, so on refusal the song instead rolls MUTED
+   (muted autoplay is allowed) and the very first touch anywhere
+   unmutes it inside that same gesture — the song is already
+   mid-play, so the sound simply comes out, no restart, no gap.
+   The button toggles straight off audio.paused. Once the user
+   switches music off, nothing here ever turns it back on. */
+(function(){
+  "use strict";
+  var bgm = document.getElementById('bgm');
+  var btn = document.getElementById('musicBtn');
+  if (!bgm) return;
+  var off = false;   /* the user's own switch; only the button flips it */
+  try { bgm.volume = 0.3; } catch (e) {}
+
+  function sync(){
+    if (!btn) return;
+    var rolling = !bgm.paused;
+    btn.classList.toggle('playing', rolling && !bgm.muted && !off);
+    btn.classList.toggle('awaiting', rolling && bgm.muted && !off);
+    btn.classList.toggle('off', off);
+    btn.setAttribute('aria-pressed', off ? 'false' : 'true');
+  }
+  function rollMuted(){
+    try { bgm.muted = true; } catch (e) {}
+    var p = null;
+    try { p = bgm.play(); } catch (e) {}
+    if (p && p.catch) p.catch(function(){});
+    sync();
+  }
+  function playAudible(){
+    if (off) return;
+    try { bgm.muted = false; bgm.volume = 0.3; } catch (e) {}
+    var p = null;
+    try { p = bgm.play(); } catch (e) {}
+    if (p && p.catch) p.catch(function(){
+      /* refused (no gesture yet) → roll silently until first touch */
+      if (!off && bgm.paused) rollMuted();
+    });
+    sync();
+  }
+  bgm.addEventListener('play', sync);
+  bgm.addEventListener('pause', sync);
+
+  if (btn){
+    btn.addEventListener('click', function(){
+      if (bgm.paused){
+        off = false;
+        playAudible();   /* play() fires synchronously inside this click */
+      } else {
+        off = true;
+        try { bgm.pause(); } catch (e) {}
+      }
+      sync();
+    });
+  }
+  /* First touch ANYWHERE: if the song is rolling muted, unmute it
+     right here inside the gesture dispatch — no fresh play(), no
+     restart, the track never skips. Taps on the music button are
+     excluded: the button's own click is the only thing that ever
+     answers them, so a button tap can never be unmuted by this
+     listener and then flipped back off by its own click. */
+  function firstTouch(e){
+    if (off) return;
+    if (e && e.target && btn && (e.target === btn || (btn.contains && btn.contains(e.target)))) return;
+    if (!bgm.paused && bgm.muted){
+      try { bgm.muted = false; bgm.volume = 0.3; } catch (err) {}
+      sync();
+    } else if (bgm.paused){
+      playAudible();
+    }
+  }
+  document.addEventListener('pointerdown', firstTouch, { capture: true, passive: true });
+  document.addEventListener('touchstart', firstTouch, { capture: true, passive: true });
+  document.addEventListener('keydown', firstTouch, { capture: true });
+
+  playAudible();   /* sound-on autoplay attempt, the moment the page parses */
+  sync();
+})();
+</script>
 
 <div id="startWrap">
   <button id="startBtn" class="glass" type="button">开启摄像头</button>
@@ -363,10 +452,10 @@
     <li><b>张掌</b>星光散开</li>
     <li><b>捏合</b>看照片，捏住左右拖动切换，松开放回</li>
     <li><b>食指指向</b>指尖流光尾迹</li>
-    <li><b>画圈</b>星光漩涡</li>
+    <li><b>画圈</b>手在空中绕一圈，星光漩涡</li>
     <li><b>快速挥手</b>雪花爆发</li>
     <li><b>双掌拍近</b>星星烟花</li>
-    <li><b>手掌升降</b>雪量大小</li>
+    <li><b>张掌升降</b>手举高雪大，放低雪小</li>
     <li><b>移动手掌</b>旋转视角</li>
     <li><b>双手拉开</b>拉近拉远</li>
   </ul>
@@ -490,6 +579,35 @@ function setHint(text){
 function setCamTag(text){
   if (camTag.textContent !== text) camTag.textContent = text;
 }
+/* instant gesture feedback: setHint cross-fades over ~280ms, too slow
+   to confirm what the system just recognised — these write at once.
+   flashHint shows a result briefly, then falls back to the current
+   form's line. Sticky cam tags hold a one-shot result (wave, circle)
+   for about a second so the generic per-frame tag cannot erase it
+   on the very next frame. */
+var hintRevertTimer = null;
+function setHintNow(text){
+  clearTimeout(hintTimer);
+  clearTimeout(hintRevertTimer);
+  hintEl.classList.remove('swap');
+  hintEl.textContent = text;
+}
+function flashHint(text){
+  setHintNow(text);
+  var back = formTarget > 0.5 ? '握拳，星光聚成树' : '张开手，星光散开';
+  hintRevertTimer = setTimeout(function(){
+    if (hintEl.textContent === text) setHintNow(back);
+  }, 1600);
+}
+var camTagHoldUntil = 0;
+function setCamTagSticky(text, ms){
+  setCamTag(text);
+  camTagHoldUntil = performance.now() + (ms || 1200);
+}
+function setCamTagSoft(text){
+  if (performance.now() < camTagHoldUntil) return;
+  setCamTag(text);
+}
 
 var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 var isMobile = Math.min(window.innerWidth, window.innerHeight) < 760 ||
@@ -501,9 +619,10 @@ var formTarget = 1;              // 1 = tree, 0 = stardust
 var formCurrent = 1;
 var themeIndex = 0;
 var starPulse = 0;
+var lightScale = 1;
 var formVel = 0;
 /* interaction extras */
-var vortexTarget = 0, vortexStrength = 0, vortexAng = 0;
+var vortexTarget = 0, vortexStrength = 0, vortexAng = 0, vortexHold = 0;
 var snowLevel = 0.45, snowTarget = 0.45, snowBoost = 0;
 var attractTarget = 0, attractCur = 0, attractPos = null;
 var trailAttractor = null, lastPointAt = 0;
@@ -528,25 +647,39 @@ var THEMES = [
     foliage: [[1.00,0.78,0.38],[0.85,0.62,0.25],[0.98,0.88,0.60],[0.16,0.38,0.22],[0.78,0.28,0.18]],
     foliageW: [0.34, 0.26, 0.18, 0.16, 0.06],
     spiral: [1.00,0.85,0.45], glow: [1.00,0.72,0.35],
-    trunk: [0.30,0.19,0.10], star: [1.00,0.93,0.70] },
+    trunk: [0.98,0.62,0.29], star: [1.00,0.93,0.70],
+    bright: 1.0, bloom: 0.45, lightCol: [1.00,0.76,0.48], lightScale: 1.0,
+    /* stump follows the theme: 鎏金 = deep warm bark brown, top in
+       dark bronze with muted gold rings — no realistic tan wood */
+    stumpP: [0.60,0.35,0.16], stumpS: [0.88,0.56,0.24], stumpSpeckP: 0.16,
+    bark: ['#4a2c14','#2c190a','#7a4e26'], stumpTop: ['#2e2010','#1c1106','#6b4d22'] },
   { bg: 0x040818, ground: 0x081226, fogDensity: 0.020, aurora: 0.20,
     fog: [0.016, 0.031, 0.078],
     foliage: [[0.25,0.85,0.72],[0.30,0.50,1.00],[0.55,0.42,1.00],[0.15,0.36,0.30],[0.85,0.92,1.00]],
     foliageW: [0.30, 0.28, 0.18, 0.16, 0.08],
     spiral: [0.62,0.85,1.00], glow: [0.55,0.80,1.00],
-    trunk: [0.16,0.14,0.26], star: [0.82,0.90,1.00] },
+    trunk: [0.94,0.58,0.26], star: [0.82,0.90,1.00],
+    bright: 0.95, bloom: 0.42, lightCol: [0.72,0.84,1.00], lightScale: 0.9,
+    /* stump follows the theme: 星夜 = deep indigo-brown, faint star specks */
+    stumpP: [0.30,0.26,0.42], stumpS: [0.72,0.80,1.00], stumpSpeckP: 0.10,
+    bark: ['#2e2438','#1a1424','#4a3a5c'], stumpTop: ['#241b2e','#150e1d','#3d2d4f'] },
   { bg: 0x06121c, ground: 0x0a1a26, fogDensity: 0.018, aurora: 0.09,
     fog: [0.024, 0.047, 0.070],
     foliage: [[0.75,0.90,0.98],[0.55,0.78,0.90],[0.95,0.99,1.00],[0.65,0.85,0.80],[0.45,0.65,0.85]],
     foliageW: [0.30, 0.26, 0.22, 0.12, 0.10],
     spiral: [0.92,0.98,1.00], glow: [0.80,0.93,1.00],
-    trunk: [0.22,0.26,0.30], star: [1.00,1.00,1.00] }
+    trunk: [1.00,0.65,0.31], star: [1.00,1.00,1.00],
+    bright: 0.66, bloom: 0.30, lightCol: [0.80,0.89,1.00], lightScale: 0.75,
+    /* stump follows the theme: 冰雪 = muted frost grey-brown, ice-blue specks */
+    stumpP: [0.46,0.43,0.40], stumpS: [0.55,0.72,0.88], stumpSpeckP: 0.16,
+    bark: ['#665d54','#453e37','#8a8178'], stumpTop: ['#4b4642','#332f2c','#6a635c'] }
 ];
 
 /* ================= three setup ================= */
 var renderer = null, scene = null, camera = null, composer = null, bloomPass = null;
 var points = null, pointsMat = null;
 var starSprite = null, glowDisc = null, groundMesh = null;
+var stumpMesh = null, stumpMats = null;
 var treeLight = null;
 var colorAttr = null, curColors = null, targetColors = null, colorMix = 1;
 var particleKinds = null;
@@ -580,8 +713,8 @@ function makeStarTexture(){
   c.width = S; c.height = S;
   var x = c.getContext('2d');
   var glow = x.createRadialGradient(S/2, S/2, 0, S/2, S/2, S/2);
-  glow.addColorStop(0, 'rgba(255,220,140,0.55)');
-  glow.addColorStop(0.4, 'rgba(255,200,100,0.16)');
+  glow.addColorStop(0, 'rgba(255,220,140,0.42)');
+  glow.addColorStop(0.4, 'rgba(255,200,100,0.12)');
   glow.addColorStop(1, 'rgba(255,200,100,0)');
   x.fillStyle = glow;
   x.fillRect(0, 0, S, S);
@@ -590,7 +723,7 @@ function makeStarTexture(){
   x.translate(S/2, S/2);
   var rayGrad = x.createLinearGradient(-118, 0, 118, 0);
   rayGrad.addColorStop(0, 'rgba(255,215,130,0)');
-  rayGrad.addColorStop(0.5, 'rgba(255,228,165,0.8)');
+  rayGrad.addColorStop(0.5, 'rgba(255,228,165,0.62)');
   rayGrad.addColorStop(1, 'rgba(255,215,130,0)');
   x.fillStyle = rayGrad;
   x.fillRect(-118, -2.4, 236, 4.8);
@@ -611,7 +744,7 @@ function makeStarTexture(){
   fg.addColorStop(1, '#d99b2e');
   x.fillStyle = fg;
   x.shadowColor = 'rgba(255,205,100,.9)';
-  x.shadowBlur = 22;
+  x.shadowBlur = 16;
   x.fill();
   return new THREE.CanvasTexture(c);
 }
@@ -634,8 +767,43 @@ function computeThemeColors(theme, arr){
     if (kind === 0){ pickFoliageColor(theme, arr, i3); }
     else if (kind === 1){ c = theme.spiral; v = 0.9 + Math.random()*0.35; arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v; }
     else if (kind === 2){ c = theme.glow; v = 0.95 + Math.random()*0.4; arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v; }
-    else if (kind === 3){ c = theme.trunk; arr[i3]=c[0]; arr[i3+1]=c[1]; arr[i3+2]=c[2]; }
-    else { c = theme.star; v = 1.0 + Math.random()*0.3; arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v; }
+    else if (kind === 3){
+      /* stump particles: MUTED and theme-tinted. The previous build
+         pushed these past 1.0 to punch through the ground glow and
+         the stump read as a glowing candle; now the solid bark core
+         underneath carries the silhouette, so the particles only
+         add texture and stay well under the canopy's brightness.
+         Colour comes from the theme (deep warm brown / indigo-
+         brown / frost grey-brown) with a sparse themed speck. */
+      if (Math.random() < theme.stumpSpeckP){ c = theme.stumpS; v = 0.55 + Math.random()*0.35; }
+      else { c = theme.stumpP; v = 0.55 + Math.random()*0.40; }
+      arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v;
+    }
+    else if (kind === 5){
+      /* stump top seam: a DARKER band of particles where the stump
+         meets the canopy — a quiet shadow line that separates the
+         two forms. (The old bright amber ring is gone: it was the
+         single most glaring element in the frame.) */
+      c = theme.stumpP; v = 0.34 + Math.random()*0.14;
+      arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v;
+    }
+    else if (kind === 6){
+      /* stump-top dust: dim themed specks resting on the cut face,
+         so the top reads as settled particle dust in the tree's own
+         language instead of a polished slab of realistic wood */
+      if (Math.random() < 0.30){ c = theme.stumpS; v = 0.30 + Math.random()*0.25; }
+      else { c = theme.stumpP; v = 0.42 + Math.random()*0.28; }
+      arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v;
+    }
+    else { c = theme.star; v = 0.78 + Math.random()*0.24; arr[i3]=c[0]*v; arr[i3+1]=c[1]*v; arr[i3+2]=c[2]*v; }
+    /* per-theme exposure for the canopy kinds: 冰雪 runs at ~2/3
+       brightness, so its near-white palette stays a soft cold white
+       with an ice-blue cast instead of blowing out to a dead-white
+       blob under the bloom pass */
+    if (kind === 0 || kind === 1 || kind === 2){
+      var br = theme.bright || 1;
+      if (br !== 1){ arr[i3]*=br; arr[i3+1]*=br; arr[i3+2]*=br; }
+    }
   }
 }
 
@@ -652,43 +820,77 @@ function buildParticles(){
     var i3 = i*3;
     var r = Math.random();
     var kind, x, y, z;
-    if (r < 0.76){                                    /* foliage */
+    if (r < 0.65){                                   /* foliage (share lent to the stump — total count unchanged) */
       kind = 0;
       var t = Math.pow(Math.random(), 0.75);
-      y = 0.15 + t * 7.0;
+      y = 0.9 + t * 6.55;
       var R = 3.35 * Math.pow(1 - t, 0.92) + 0.12;
       var ang = i * GOLDEN + Math.random() * 0.7;
       var rr = R * (0.15 + 0.85 * Math.pow(Math.random(), 0.6));
       x = Math.cos(ang) * rr; z = Math.sin(ang) * rr;
       y += (Math.random() - 0.5) * 0.16;
       scale[i] = 0.38 + Math.random() * 1.05;
-    } else if (r < 0.90){                             /* spiral light band */
+    } else if (r < 0.78){                            /* spiral light band */
       kind = 1;
       var s = Math.random();
-      y = 0.3 + s * 6.9;
+      y = 1.05 + s * 6.4;
       var Rs = 3.35 * Math.pow(1 - s, 0.92) + 0.24;
       var as = s * Math.PI * 2 * 6.5 + 0.8;
       x = Math.cos(as) * Rs; z = Math.sin(as) * Rs;
       scale[i] = 1.15 + Math.random() * 0.7;
-    } else if (r < 0.95){                             /* bright glow dots */
+    } else if (r < 0.82){                            /* bright glow dots */
       kind = 2;
       var t2 = Math.random();
-      y = 0.3 + t2 * 6.7;
+      y = 1.05 + t2 * 6.2;
       var R2 = 3.35 * Math.pow(1 - t2, 0.92) + 0.2;
       var a2 = Math.random() * Math.PI * 2;
       x = Math.cos(a2) * R2; z = Math.sin(a2) * R2;
       scale[i] = 1.3 + Math.random() * 0.6;
-    } else if (r < 0.975){                            /* trunk */
+    } else if (r < 0.965){                            /* stump (树桩) */
       kind = 3;
+      /* Modest cylinder the canopy sits on: total length ~1.70
+         from the ground plane (-0.55) up to 1.15, with the top
+         tucked inside the canopy (whose base starts at y=0.9).
+         The visible post is back to roughly 13–14% of the whole
+         tree — present and recognisable, no longer the first
+         thing the eye lands on. Radius tapers from 0.95 at the
+         base to 0.74 at the top. Most particles ride the shell
+         so the silhouette reads solid, the rest fill just under
+         it; the lowest band flares slightly outward so the base
+         melts into the ground instead of ending in a hard cut.
+         Like every other kind it carries an aScatter position,
+         so the stump scatters and regathers with the tree. */
+      var ty = Math.random();                 /* 0 = base, 1 = top */
+      y = -0.55 + ty * 1.70;
+      var Rt = 0.95 - ty * 0.21;
       var a3 = Math.random() * Math.PI * 2;
-      var r3 = 0.10 + Math.random() * 0.14;
+      var r3;
+      /* shell-hugging distribution: 88% of stump particles sit in
+         a thin shell at 0.96–1.02 × Rt so the silhouette edge is
+         dense and crisp — the previous 68% / wide-band layout is
+         what read as a vertical fog cloud instead of a post. The
+         rest fill just under the shell, never the deep core. */
+      if (Math.random() < 0.88) r3 = Rt * (0.96 + Math.random() * 0.06);
+      else r3 = Rt * (0.55 + Math.random() * 0.37);
+      if (ty < 0.10) r3 *= 1 + (0.10 - ty) * 2.2;   /* base flare */
       x = Math.cos(a3) * r3; z = Math.sin(a3) * r3;
-      y = -0.55 + Math.random() * 1.05;
-      scale[i] = 0.5 + Math.random() * 0.4;
+      y += (Math.random() - 0.5) * 0.02;
+      /* slightly bigger points than the canopy's so neighbouring
+         stump dots still knit into a bark surface, but smaller
+         than before: less additive overlap, less glow pile-up */
+      scale[i] = 1.15 + Math.random() * 0.55;
+      if (ty > 0.90) kind = 5;   /* dark seam band at the top */
+    } else if (r < 0.98){                            /* stump-top dust */
+      kind = 6;
+      var a6 = Math.random() * Math.PI * 2;
+      var r6 = Math.sqrt(Math.random()) * 0.70;
+      x = Math.cos(a6) * r6; z = Math.sin(a6) * r6;
+      y = 1.16 + Math.random() * 0.05;
+      scale[i] = 0.85 + Math.random() * 0.6;
     } else {                                          /* star cluster */
       kind = 4;
       x = (Math.random() + Math.random() - 1) * 0.30;
-      y = 7.55 + (Math.random() + Math.random() - 1) * 0.30;
+      y = 7.95 + (Math.random() + Math.random() - 1) * 0.30;
       z = (Math.random() + Math.random() - 1) * 0.30;
       scale[i] = 1.2 + Math.random() * 0.9;
     }
@@ -799,7 +1001,131 @@ function buildParticles(){
   });
   points = new THREE.Points(geo, pointsMat);
   points.frustumCulled = false;
+  /* draw AFTER the ground glow / halo / stump shadow (renderOrder
+     1-3 in buildGroundAndLights) so the stump particles always sit
+     in front of the ground glow instead of drowning in it */
+  points.renderOrder = 4;
   scene.add(points);
+}
+
+/* ================= solid stump core =================
+   Particles alone could not hold a silhouette: additive soft dots
+   over a bright ground glow always dissolve into fog, however
+   bright their colour. So the stump also gets a real solid core —
+   a bark-textured cylinder rendered with normal (non-additive)
+   blending and depth write. It guarantees a readable post in
+   every theme; the shell-hugging particles on top of it supply
+   the texture. The core is deliberately QUIET: matte bark, a dark
+   annual-ring cut face on top, almost no emissive — it should
+   register as "tree trunk" at a glance without ever outshining
+   the canopy. Bark and cut-face colours follow the theme. The
+   core fades with the form factor (fe), so it dissolves away
+   when the tree scatters into stardust. */
+function makeBarkTexture(pal){
+  /* pal = [base, grooveDark, grooveLight] from the active theme */
+  var c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  var x = c.getContext('2d');
+  x.fillStyle = pal[0];
+  x.fillRect(0, 0, 256, 256);
+  var i, gx, gw;
+  for (i = 0; i < 90; i++){           /* vertical bark grooves */
+    gx = Math.random() * 256;
+    gw = 2 + Math.random() * 7;
+    x.globalAlpha = 0.28 + Math.random() * 0.18;
+    x.fillStyle = Math.random() < 0.55 ? pal[1] : pal[2];
+    x.fillRect(gx, 0, gw, 256);
+  }
+  x.globalAlpha = 1;
+  for (i = 0; i < 26; i++){           /* short cracks / knots */
+    x.globalAlpha = 0.35;
+    x.fillStyle = pal[1];
+    x.fillRect(Math.random() * 256, Math.random() * 256, 2 + Math.random() * 3, 10 + Math.random() * 26);
+  }
+  for (i = 0; i < 5; i++){            /* faint horizontal bands */
+    x.globalAlpha = 0.18;
+    x.fillStyle = pal[1];
+    x.fillRect(0, Math.random() * 256, 256, 3 + Math.random() * 5);
+  }
+  x.globalAlpha = 1;
+  var tex = new THREE.CanvasTexture(c);
+  if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  if (THREE.RepeatWrapping){ tex.wrapS = THREE.RepeatWrapping; tex.repeat.x = 2; }
+  return tex;
+}
+function makeTopTexture(pal){
+  /* cut face of the stump: dark matte wood with annual rings.
+     pal = [base, ringDark, ringLight]. NEVER emissive — the old
+     build lit this disc like a lamp and it dominated the frame. */
+  var c = document.createElement('canvas');
+  c.width = 256; c.height = 256;
+  var x = c.getContext('2d');
+  x.fillStyle = pal[0];
+  x.fillRect(0, 0, 256, 256);
+  var cx = 128 + (Math.random() - 0.5) * 14, cy = 128 + (Math.random() - 0.5) * 14;
+  for (var r = 122; r > 6; r -= 7 + Math.random() * 9){
+    x.beginPath();
+    x.arc(cx, cy, r, 0, Math.PI * 2);
+    x.strokeStyle = Math.random() < 0.6 ? pal[1] : pal[2];
+    x.globalAlpha = 0.16 + Math.random() * 0.18;
+    x.lineWidth = 1.5 + Math.random() * 2.5;
+    x.stroke();
+  }
+  x.globalAlpha = 0.2;               /* a few radial cracks */
+  x.strokeStyle = pal[1];
+  for (var i = 0; i < 4; i++){
+    var a = Math.random() * Math.PI * 2;
+    x.beginPath();
+    x.moveTo(cx, cy);
+    x.lineTo(cx + Math.cos(a) * (60 + Math.random() * 55), cy + Math.sin(a) * (60 + Math.random() * 55));
+    x.lineWidth = 1.2;
+    x.stroke();
+  }
+  x.globalAlpha = 1;
+  var tex = new THREE.CanvasTexture(c);
+  if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+function buildStump(){
+  var theme = THEMES[themeIndex];
+  var sideMat = new THREE.MeshStandardMaterial({
+    map: makeBarkTexture(theme.bark), roughness: 0.95, metalness: 0.0,
+    emissive: 0x140a04, emissiveIntensity: 0.2, envMapIntensity: 0.3,
+    transparent: true, opacity: 0.97, depthWrite: true
+  });
+  /* top cap: UNLIT material on purpose. As a lit MeshStandardMaterial
+     the cut face sat directly under the tree's warm point light,
+     which blew the darkened palette straight back out to a bright
+     realistic tan disc (two builds in a row). Unlit, the texture
+     renders at its authored values — a deep, desaturated warm
+     dark with faint rings — and the particle dust on top of it
+     supplies what little glint it has. The slight warm-grey tint
+     keeps it from going pitch black under tone mapping. */
+  var topMat = new THREE.MeshBasicMaterial({
+    map: makeTopTexture(theme.stumpTop), color: 0xb8ab9c,
+    transparent: true, opacity: 0.97, depthWrite: true
+  });
+  stumpMats = [sideMat, topMat];
+  /* material array: [side, top cap, bottom cap] — the top cap gets
+     the dark annual-ring texture instead of stretched bark */
+  stumpMesh = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.74, 0.95, 1.70, 20, 1),
+    [sideMat, topMat, sideMat]
+  );
+  stumpMesh.position.y = 0.30;       /* spans -0.55 .. 1.15, same as the particles */
+  scene.add(stumpMesh);
+  /* the glowing amber torus that used to ring the top is GONE —
+     the dark seam particles (kind 5) separate stump from canopy */
+}
+function updateStumpTheme(theme){
+  if (!stumpMats) return;
+  var oldSide = stumpMats[0].map, oldTop = stumpMats[1].map;
+  stumpMats[0].map = makeBarkTexture(theme.bark);
+  stumpMats[0].needsUpdate = true;
+  stumpMats[1].map = makeTopTexture(theme.stumpTop);
+  stumpMats[1].needsUpdate = true;
+  if (oldSide) oldSide.dispose();
+  if (oldTop) oldTop.dispose();
 }
 
 function makeAuroraTexture(){
@@ -915,34 +1241,55 @@ function buildGroundAndLights(){
   groundMesh.position.y = -0.58;
   scene.add(groundMesh);
 
-  var glowTex = makeRadialTexture(256, [[0,'rgba(255,205,110,0.9)'],[0.45,'rgba(255,180,90,0.35)'],[1,'rgba(255,170,80,0)']]);
+  /* centre of the ground glow is deliberately DARK (alpha 0 at the
+     middle, light only from ~16% radius outward): the stump stands
+     in a dark pool and the glow forms a ring around it, instead of
+     the stump's base sitting in the single brightest spot of the
+     whole scene and being washed out by it */
+  var glowTex = makeRadialTexture(256, [[0,'rgba(255,205,110,0)'],[0.16,'rgba(255,205,110,0.10)'],[0.42,'rgba(255,190,95,0.38)'],[1,'rgba(255,170,80,0)']]);
   glowDisc = new THREE.Mesh(
     new THREE.PlaneGeometry(17, 17),
-    new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, opacity: 0.35,
+    new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, opacity: 0.19,
       blending: THREE.AdditiveBlending, depthWrite: false, fog: false })
   );
   glowDisc.rotation.x = -Math.PI / 2;
   glowDisc.position.y = -0.5;
+  glowDisc.renderOrder = 2;
   scene.add(glowDisc);
 
   /* wide, soft reflection halo on the ground, tinted per theme */
   var haloTex = makeRadialTexture(256, [[0,'rgba(255,255,255,0.85)'],[0.5,'rgba(255,255,255,0.30)'],[1,'rgba(255,255,255,0)']]);
   haloMat = new THREE.MeshBasicMaterial({
-    map: haloTex, transparent: true, opacity: 0.10,
+    map: haloTex, transparent: true, opacity: 0.05,
     blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
     color: new THREE.Color(theme.glow[0], theme.glow[1], theme.glow[2])
   });
   var halo = new THREE.Mesh(new THREE.PlaneGeometry(36, 36), haloMat);
   halo.rotation.x = -Math.PI / 2;
   halo.position.y = -0.52;
+  halo.renderOrder = 1;
   scene.add(halo);
+
+  /* soft contact shadow under the stump: a dark radial pool drawn
+     over the ground glow (renderOrder 3, just below the particles
+     at 4) so the brightened stump reads against a darker patch and
+     looks planted instead of floating in the glow */
+  var shadowTex = makeRadialTexture(256, [[0,'rgba(0,0,0,0.96)'],[0.5,'rgba(0,0,0,0.68)'],[1,'rgba(0,0,0,0)']]);
+  var shadowDisc = new THREE.Mesh(
+    new THREE.PlaneGeometry(7.2, 7.2),
+    new THREE.MeshBasicMaterial({ map: shadowTex, transparent: true, opacity: 0.8, depthWrite: false, fog: false })
+  );
+  shadowDisc.rotation.x = -Math.PI / 2;
+  shadowDisc.position.y = -0.47;
+  shadowDisc.renderOrder = 3;
+  scene.add(shadowDisc);
 
   scene.add(new THREE.AmbientLight(0x445566, 1.1));
   var dir = new THREE.DirectionalLight(0xbfd4ff, 1.4);
   dir.position.set(5, 10, 6);
   scene.add(dir);
   treeLight = new THREE.PointLight(0xffc37a, 120, 40, 1.6);
-  treeLight.position.set(0, 3.6, 0);
+  treeLight.position.set(0, 3.9, 0);
   scene.add(treeLight);
 
   try {
@@ -967,7 +1314,7 @@ function buildStar(){
   starSprite = new THREE.Sprite(new THREE.SpriteMaterial({
     map: makeStarTexture(), transparent: true, depthWrite: false, fog: false
   }));
-  starSprite.position.set(0, 7.7, 0);
+  starSprite.position.set(0, 8.1, 0);
   starSprite.scale.set(2.0, 2.0, 1);
   scene.add(starSprite);
 }
@@ -982,7 +1329,7 @@ function buildOrnaments(){
     });
     var m = new THREE.Mesh(geoS, mat);
     var t = 0.12 + (i / 14) * 0.78 + Math.random() * 0.04;
-    var y = 0.15 + t * 7.0;
+    var y = 0.9 + t * 6.55;
     var R = 3.35 * Math.pow(1 - t, 0.92) + 0.28;
     var a = i * 2.4 + Math.random() * 0.5;
     var tp = new THREE.Vector3(Math.cos(a) * R, y, Math.sin(a) * R);
@@ -1025,7 +1372,8 @@ function buildSnow(){
 }
 function updateSnow(dt, t){
   if (!snowPoints) return;
-  var fall = (0.5 + snowLevel * 1.6) * (1 + snowBoost * 2.4);
+  var snowMult = 0.2 + snowLevel * 2.3;   /* snow amount: 0.2x .. 2.5x */
+  var fall = 0.85 * snowMult * (1 + snowBoost * 2.4);
   var n = snowSpd.length;
   for (var i = 0; i < n; i++){
     var i3 = i * 3;
@@ -1038,7 +1386,8 @@ function updateSnow(dt, t){
     }
   }
   snowPoints.geometry.attributes.position.needsUpdate = true;
-  snowMat.opacity = Math.min(0.92, 0.14 + snowLevel * 0.5 + snowBoost * 0.3);
+  snowMat.opacity = Math.min(0.92, 0.10 + snowLevel * 0.60 + snowBoost * 0.3);
+  snowPoints.geometry.setDrawRange(0, Math.floor(n * Math.min(1, 0.22 + snowLevel * 0.78 + snowBoost * 0.25)));
 }
 
 function buildBursts(){
@@ -1198,6 +1547,7 @@ function initThree(){
   buildBackground();
   buildGroundAndLights();
   buildParticles();
+  buildStump();
   buildStar();
   buildOrnaments();
   buildSnow();
@@ -1246,6 +1596,10 @@ function applyTheme(idx){
   pointsMat.uniforms.uFogDensity.value = theme.fogDensity;
   auroraTarget = theme.aurora;
   if (haloMat) haloMat.color.setRGB(theme.glow[0], theme.glow[1], theme.glow[2]);
+  if (bloomPass) bloomPass.strength = theme.bloom || 0.45;
+  if (treeLight && theme.lightCol) treeLight.color.setRGB(theme.lightCol[0], theme.lightCol[1], theme.lightCol[2]);
+  lightScale = theme.lightScale || 1;
+  updateStumpTheme(theme);
   if (typeof applyPhotoThemeStyles === 'function') applyPhotoThemeStyles();
   computeThemeColors(theme, targetColors);
   colorMix = 0;
@@ -1263,8 +1617,10 @@ function setForm(v, fromGesture){
   formTarget = v;
   formBtn.textContent = v > 0.5 ? '散开' : '聚合';
   lastInteractAt = performance.now();
-  if (v > 0.5){ starPulse = 1; setHint('握拳，星光聚成树'); }
-  else setHint('张开手，星光散开');
+  var formMsg = v > 0.5 ? '握拳，星光聚成树' : '张开手，星光散开';
+  if (v > 0.5) starPulse = 1;
+  if (fromGesture) setHintNow(formMsg);
+  else setHint(formMsg);
 }
 formBtn.addEventListener('click', function(){
   setForm(formTarget > 0.5 ? 0 : 1, false);
@@ -1360,7 +1716,7 @@ var MAX_PHOTOS = 12;
 function computePlacement(n){
   var a = n * 2.39996;
   var t = 0.18 + ((n * 0.61803) % 1) * 0.66;
-  var y = 0.15 + t * 7.0;
+  var y = 0.9 + t * 6.55;
   var R = 3.35 * Math.pow(1 - t, 0.92) + 0.34;
   var tp = new THREE.Vector3(Math.sin(a) * R, y, Math.cos(a) * R);
   var sa = a + Math.sin(n * 3.7) * 0.4;
@@ -1783,14 +2139,17 @@ function animate(){
   var phi = Math.max(0.62, Math.min(1.48, 1.10 + pitchOffset));
   camera.position.set(
     radius * Math.sin(phi) * Math.sin(theta),
-    3.9 + radius * Math.cos(phi),
+    3.55 + radius * Math.cos(phi),
     radius * Math.sin(phi) * Math.cos(theta)
   );
   /* gentle breathing drift so the frame feels alive at rest */
   var brScale = reduceMotion ? 0.3 : 1;
   camera.position.x += Math.sin(t * 0.45) * 0.14 * brScale;
   camera.position.y += Math.sin(t * 0.32 + 1.7) * 0.10 * brScale;
-  camera.lookAt(Math.sin(t * 0.27) * 0.15 * brScale, 3.8 + Math.sin(t * 0.23) * 0.06 * brScale, 0);
+  /* aim slightly BELOW the tree's centre: the whole tree rides
+     higher in the frame, so the stump clears the bottom button
+     zone instead of hiding behind it */
+  camera.lookAt(Math.sin(t * 0.27) * 0.15 * brScale, 2.95 + Math.sin(t * 0.23) * 0.06 * brScale, 0);
 
   pointsMat.uniforms.uTime.value = t;
   pointsMat.uniforms.uForm.value = formCurrent;
@@ -1798,11 +2157,20 @@ function animate(){
   starPulse = Math.max(0, starPulse - dt * 1.6);
   var starS = (0.35 + 0.65 * fe) * (1 + 0.05 * Math.sin(t * 2.4) + starPulse * 0.35);
   starSprite.scale.set(2.1 * starS, 2.1 * starS, 1);
-  starSprite.material.opacity = 0.25 + 0.75 * fe;
-  starSprite.position.y = 7.7 + Math.sin(t * 0.9) * 0.05;
+  starSprite.material.opacity = (0.25 + 0.75 * fe) * 0.8;
+  starSprite.position.y = 8.1 + Math.sin(t * 0.9) * 0.05;
 
-  glowDisc.material.opacity = 0.10 + 0.25 * fe;
-  treeLight.intensity = 40 + 110 * fe;
+  glowDisc.material.opacity = 0.04 + 0.09 * fe;
+  /* solid stump core follows the form: fully present in the tree,
+     dissolved in stardust form (material array: side + top cap) */
+  if (stumpMesh){
+    stumpMesh.visible = fe > 0.02;
+    if (stumpMats){
+      stumpMats[0].opacity = 0.97 * fe;
+      stumpMats[1].opacity = 0.97 * fe;
+    }
+  }
+  treeLight.intensity = (40 + 110 * fe) * lightScale;
 
   var oi, om;
   for (oi = 0; oi < ornaments.length; oi++){
@@ -1838,7 +2206,8 @@ function animate(){
 
   /* interaction systems */
   vortexStrength += (vortexTarget - vortexStrength) * Math.min(1, dt * 3);
-  vortexTarget *= Math.pow(0.5, dt / 3.2);
+  if (vortexHold > 0) vortexHold -= dt;   /* a triggered vortex holds ~2.5s */
+  else vortexTarget *= Math.pow(0.5, dt / 0.9);
   vortexAng += vortexStrength * dt * 2.2;
   pointsMat.uniforms.uVortexAng.value = vortexAng;
   attractCur += (attractTarget - attractCur) * Math.min(1, dt * 5);
@@ -2044,182 +2413,6 @@ document.getElementById('gestureHide').addEventListener('click', function(){
   gestureChip.hidden = false;
 });
 
-/* ================= background music =================
-   Full song supplied by the user (assets/bgm.mp3, same-origin),
-   played on two alternating decks so the loop point crossfades
-   (~3s fade-out into fade-in) instead of hard-cutting back to 0.
-   Music is fully decoupled from the model / camera loading: the
-   file is preloaded at high priority (head preload + preload=auto)
-   and playback is attempted the moment this script runs — it does
-   NOT wait for the hand model or the first frame. If the browser's
-   autoplay policy rejects that attempt (NotAllowedError), the very
-   first touch / click / keypress anywhere on the page starts it.
-   Default is ON; it is a vocal track, so volume stays low (0.3). */
-var bgm = document.getElementById('bgm');
-var bgmAlt = document.getElementById('bgm2');
-var decks = [bgm, bgmAlt];
-var activeDeck = 0;
-var crossfading = false;
-var musicBtn = document.getElementById('musicBtn');
-var musicOn = true;
-var musicFailed = false;
-var musicStarted = false;
-var musicNeedsGesture = false;
-var MUSIC_VOL = 0.3;
-var XFADE_SEC = 3;
-/* kick the download off right now, ahead of everything else */
-decks.forEach(function(el){
-  if (!el) return;
-  try { el.preload = 'auto'; el.load(); } catch (e) {}
-});
-function deckFade(el, target, durMs, done){
-  if (!el){ if (done) done(); return; }
-  if (el._fadeTimer){ clearInterval(el._fadeTimer); el._fadeTimer = null; }
-  var from = el.volume;
-  var t0 = performance.now();
-  el._fadeTimer = setInterval(function(){
-    var k = Math.min(1, (performance.now() - t0) / durMs);
-    try { el.volume = from + (target - from) * k; } catch (e) {}
-    if (k >= 1){
-      clearInterval(el._fadeTimer);
-      el._fadeTimer = null;
-      if (done) done();
-    }
-  }, 50);
-}
-function fadeMusicTo(target, durMs, done){
-  deckFade(decks[activeDeck], target, durMs, done);
-}
-function playDeck(el, onStarted){
-  var p = null;
-  try { p = el.play(); } catch (e) {}
-  if (p && p.then){
-    p.then(function(){
-      musicNeedsGesture = false;
-      if (onStarted) onStarted();
-    }).catch(function(err){
-      if (err && err.name === 'NotAllowedError'){
-        /* Autoplay blocked: stay armed — the first interaction
-           anywhere on the page (see unlock listener below) retries.
-           Undo the optimistic start so that retry fades in cleanly. */
-        musicNeedsGesture = true;
-        musicStarted = false;
-        if (el._fadeTimer){ clearInterval(el._fadeTimer); el._fadeTimer = null; }
-        try { el.volume = 0; } catch (e) {}
-      } else if (err) {
-        markMusicFailed();
-      }
-    });
-  } else if (onStarted) {
-    onStarted();
-  }
-}
-function startMusic(){
-  if (!bgm || !musicOn || musicFailed) return;
-  var el = decks[activeDeck];
-  if (!el.paused){ musicStarted = true; return; }
-  var firstStart = !musicStarted;
-  if (firstStart){ try { el.volume = 0; } catch (e) {} }
-  playDeck(el, function(){ musicStarted = true; });
-  /* fade runs optimistically; if play() is rejected the catch above
-     cancels it and resets the volume for the gesture retry */
-  fadeMusicTo(MUSIC_VOL, firstStart ? 1500 : 1000);
-}
-function stopMusicFade(){
-  crossfading = false;
-  decks.forEach(function(el){
-    if (!el) return;
-    deckFade(el, 0, 1000, function(){ try { el.pause(); } catch (e) {} });
-  });
-}
-function beginCrossfade(){
-  var cur = decks[activeDeck];
-  var nxt = decks[1 - activeDeck];
-  if (!cur || !nxt || crossfading) return;
-  crossfading = true;
-  try { nxt.currentTime = 0; } catch (e) {}
-  try { nxt.volume = 0; } catch (e) {}
-  playDeck(nxt);
-  deckFade(cur, 0, XFADE_SEC * 1000, function(){
-    try { cur.pause(); } catch (e) {}
-    try { cur.currentTime = 0; } catch (e) {}
-  });
-  deckFade(nxt, MUSIC_VOL, XFADE_SEC * 1000, function(){
-    activeDeck = 1 - activeDeck;
-    crossfading = false;
-  });
-}
-/* watch the active deck; begin the crossfade ~3s before it ends */
-setInterval(function(){
-  if (!musicOn || musicFailed || crossfading || !musicStarted) return;
-  var el = decks[activeDeck];
-  if (!el || el.paused) return;
-  var d = el.duration;
-  if (isFinite(d) && d > XFADE_SEC + 1 && d - el.currentTime <= XFADE_SEC + 0.15){
-    beginCrossfade();
-  }
-}, 300);
-function markMusicFailed(){
-  musicFailed = true;
-  if (musicBtn){
-    musicBtn.disabled = true;
-    musicBtn.classList.add('off');
-    musicBtn.setAttribute('aria-pressed', 'false');
-  }
-}
-decks.forEach(function(el){
-  if (el) el.addEventListener('error', markMusicFailed, true);
-});
-if (musicBtn){
-  musicBtn.addEventListener('click', function(){
-    if (musicFailed) return;
-    musicOn = !musicOn;
-    musicBtn.classList.toggle('off', !musicOn);
-    musicBtn.setAttribute('aria-pressed', musicOn ? 'true' : 'false');
-    if (musicOn) startMusic();
-    else stopMusicFade();
-  });
-}
-/* First interaction ANYWHERE unlocks the music if autoplay was
-   blocked — not tied to any specific button. Capture phase, so it
-   fires even when the tap lands on a control that stops bubbling.
-   If the user has switched music off this session, it stays off. */
-function unlockMusicOnInteract(){
-  if (!musicOn || musicFailed) return;
-  var el = decks[activeDeck];
-  if (musicStarted && el && !el.paused) return;
-  startMusic();
-}
-['pointerdown', 'touchstart', 'click', 'keydown'].forEach(function(evt){
-  document.addEventListener(evt, unlockMusicOnInteract, { capture: true, passive: true });
-});
-/* Attempt autoplay immediately — script start, long before the
-   hand model finishes loading. Succeeds where the browser allows
-   it (e.g. previously-visited / media-engaged origins); otherwise
-   the unlock listener above takes over on the first tap. */
-startMusic();
-document.addEventListener('visibilitychange', function(){
-  if (!bgm || musicFailed) return;
-  if (document.hidden){
-    decks.forEach(function(el){
-      if (el && !el.paused){ try { el.pause(); } catch (e) {} }
-    });
-    if (crossfading){
-      /* settle the crossfade instantly so resume starts clean */
-      var cur = decks[activeDeck];
-      var nxt = decks[1 - activeDeck];
-      if (cur && cur._fadeTimer){ clearInterval(cur._fadeTimer); cur._fadeTimer = null; }
-      if (nxt && nxt._fadeTimer){ clearInterval(nxt._fadeTimer); nxt._fadeTimer = null; }
-      try { cur.currentTime = 0; } catch (e) {}
-      activeDeck = 1 - activeDeck;
-      crossfading = false;
-      try { decks[activeDeck].volume = MUSIC_VOL; } catch (e) {}
-    }
-  } else if (musicOn && musicStarted){
-    startMusic();
-  }
-});
-
 /* ================= modes ================= */
 function enterTouchMode(reason){
   releaseCamera();
@@ -2235,7 +2428,6 @@ function enterTouchMode(reason){
 }
 function camBarHide(){ /* actionBar stays; close button visibility handled by callers */ }
 touchBtn.addEventListener('click', function(){
-  startMusic();
   enterTouchMode('点树聚散，拖动旋转');
 });
 
@@ -2634,6 +2826,7 @@ function smoothHand(idx, lm){
    hand sitting near the boundary cannot flicker between gestures */
 var fingerState = [false, false, false, false];
 var pinchState = false;
+var pinchEnterFrames = 0;   /* 2-frame confirmation for pinch entry */
 function classifyHand(lm){
   var palm = (dA(lm[0], lm[5]) + dA(lm[0], lm[17])) / 2;
   if (palm < 1e-4) return { name: 'none', pinchRatio: 9, palm: palm, fingers: [false, false, false, false] };
@@ -2641,26 +2834,65 @@ function classifyHand(lm){
   var tips = [8, 12, 16, 20], pips = [6, 10, 14, 18];
   var ext = 0, curl = 0;
   var fingers = [false, false, false, false];
+  var fullCurl = [false, false, false, false];
   for (var i = 0; i < 4; i++){
     var r = dA(lm[tips[i]], lm[0]) / Math.max(1e-4, dA(lm[pips[i]], lm[0]));
     if (fingerState[i]){ if (r < 1.05) fingerState[i] = false; }
     else if (r > 1.14) fingerState[i] = true;
     if (fingerState[i]){ ext++; fingers[i] = true; }
     else if (r < 1.05) curl++;
+    if (r < 0.98) fullCurl[i] = true;   /* folded hard against the palm */
   }
-  /* pinch hysteresis too: enters below 0.48, exits above 0.62 */
-  if (pinchState){ if (pinchRatio > 0.62) pinchState = false; }
-  else if (pinchRatio < 0.48) pinchState = true;
+  /* Index finger is the main fist-vs-pinch discriminator.
+     Pinch: the index reaches toward the thumb — its PIP stays
+     fairly straight and the fingertip sits away from its own MCP
+     joint while touching the thumb tip. Fist: the index is rolled
+     fully into the palm — PIP bent hard, fingertip pulled in
+     close to the MCP / palm. Middle / ring / pinky are NOT used
+     to block a pinch: in a natural pinch they rest half-curled,
+     and the previous middle+ring full-curl block is exactly what
+     killed real pinches after the fist-first change. */
+  var indexTipMcpRatio = dA(lm[8], lm[5]) / palm;
+  var indexSegLen = dA(lm[6], lm[5]) + dA(lm[7], lm[6]) + dA(lm[8], lm[7]);
+  var indexStraight = indexSegLen > 1e-4 ? dA(lm[8], lm[5]) / indexSegLen : 1;
+  /* fully curled only when BOTH measures agree the tip is folded
+     in: tip-MCP distance ratio below the full-curl threshold and
+     the joint chain itself folded (straightness low) */
+  var indexFullyCurled = (indexTipMcpRatio < 0.52 && indexStraight < 0.68) ||
+    (fullCurl[0] && indexTipMcpRatio < 0.58 && indexStraight < 0.75);
+  /* Fist: index fully curled AND at least 3 of the 4 fingers curled */
+  var isFist = indexFullyCurled && curl >= 3;
+  /* Pinch: thumb–index distance in range AND index not fully
+     curled. Entry widened to 0.46, exit at 0.62 (hysteresis kept),
+     entry needs 2 consecutive frames so a passing flicker or a
+     fist in transit never latches a pinch. A fist force-clears
+     any latched pinch so the two states can never fight. */
+  if (isFist){
+    pinchState = false;
+    pinchEnterFrames = 0;
+  } else if (pinchState){
+    if (pinchRatio > 0.62){ pinchState = false; pinchEnterFrames = 0; }
+  } else if (pinchRatio < 0.46 && !indexFullyCurled){
+    pinchEnterFrames++;
+    if (pinchEnterFrames >= 2) pinchState = true;
+  } else {
+    pinchEnterFrames = 0;
+  }
   var name = 'other';
-  if (pinchState) name = 'pinch';
+  if (isFist) name = 'fist';
+  else if (pinchState) name = 'pinch';   /* pinch outranks open */
   else if (fingers[0] && !fingers[1] && !fingers[2] && !fingers[3]) name = 'point';
-  else if (ext >= 4) name = 'open';
-  else if (ext === 0 && curl >= 3) name = 'fist';
-  return { name: name, pinchRatio: pinchRatio, palm: palm, ext: ext, fingers: fingers };
+  /* Open palm needs the thumb OPEN too: thumb–index distance must
+     exceed ~0.65. Between 0.46 and 0.65 the hand is a pinch
+     candidate / neutral zone — it must not scatter as open palm
+     while the fingers are still closing toward a pinch. */
+  else if (ext >= 4 && pinchRatio > 0.65) name = 'open';
+  return { name: name, pinchRatio: pinchRatio, palm: palm, ext: ext, fingers: fingers, indexFullyCurled: indexFullyCurled, indexTipMcpRatio: indexTipMcpRatio };
 }
 
 /* ---- extra gesture trackers (wave / circle / clap / snow) ---- */
-var palmPrev = null, lastWaveAt = 0;
+var waveSmooth = null, wavePrev = null, waveHist = [], lastWaveAt = 0;
+var snowHintRef = 0.45, lastSnowHintAt = 0;
 var twoPrev = null, lastClapAt = 0;
 var circBuf = [], lastCircleAt = 0;
 
@@ -2671,33 +2903,74 @@ function handToWorld(lmPt, distScale){
   return camera.position.clone().add(dir.multiplyScalar(radius * (distScale || 0.82)));
 }
 
-function trackPalm(lm){
+function fireWave(now){
+  lastWaveAt = now;
+  waveHist = [];
+  snowBoost = 1;
+  starPulse = 1;
+  spawnBurst(0, 8.4, 0, 90,
+    [[1, 0.95, 0.85], [1, 0.85, 0.5], [0.85, 0.92, 1]], 3.4, 0.5);
+  setCamTagSticky('挥手 · 雪花爆发', 1400);
+  flashHint('挥手，雪花爆发');
+}
+
+function trackPalm(rawLm, cls){
   var now = performance.now();
-  var p = lm[9];
-  if (palmPrev){
-    var dt = (now - palmPrev.t) / 1000;
-    if (dt > 0.01){
-      var sp = dA(p, palmPrev) / dt;
-      if (sp > 2.0 && now - lastWaveAt > 1600){
-        lastWaveAt = now;
-        snowBoost = 1;
-        starPulse = 1;
-        spawnBurst(0, 8.4, 0, 90,
-          [[1, 0.95, 0.85], [1, 0.85, 0.5], [0.85, 0.92, 1]], 3.4, 0.5);
-        setCamTag(tagWithFallback('挥手 · 雪花爆发'));
+  var rp = rawLm[9];
+  /* the palm centre gets its OWN light smoothing (0.35) for velocity:
+     the shared gesture smoothing is tuned for stable hand shapes and
+     irons out exactly the fast motion a wave is made of */
+  if (!waveSmooth) waveSmooth = { x: rp.x, y: rp.y };
+  else {
+    waveSmooth.x += (rp.x - waveSmooth.x) * 0.35;
+    waveSmooth.y += (rp.y - waveSmooth.y) * 0.35;
+  }
+  if (wavePrev){
+    var dt = (now - wavePrev.t) / 1000;
+    if (dt > 0.005){
+      var asp = aspect();
+      var vx = (waveSmooth.x - wavePrev.x) * asp / dt;
+      var vy = (waveSmooth.y - wavePrev.y) / dt;
+      waveHist.push({ t: now, vx: vx, vy: vy, sp: Math.sqrt(vx * vx + vy * vy) });
+      while (waveHist.length && now - waveHist[0].t > 600) waveHist.shift();
+      if (now - lastWaveAt > 1200){   /* ~1.2s cooldown, no machine-gun bursts */
+        var maxVx = -9, minVx = 9, maxVy = -9, minVy = 9, maxSp = 0, i;
+        for (i = 0; i < waveHist.length; i++){
+          var s = waveHist[i];
+          if (s.vx > maxVx) maxVx = s.vx;
+          if (s.vx < minVx) minVx = s.vx;
+          if (s.vy > maxVy) maxVy = s.vy;
+          if (s.vy < minVy) minVy = s.vy;
+          if (s.sp > maxSp) maxSp = s.sp;
+        }
+        /* inside the 0.6s window, ONE fast sweep (speed peak, lowered
+           threshold) or ONE clear direction reversal is enough */
+        if (maxSp > 1.45 || (maxVx > 0.85 && minVx < -0.85) || (maxVy > 0.85 && minVy < -0.85)) fireWave(now);
       }
     }
   }
-  palmPrev = { x: p.x, y: p.y, t: now };
-  /* palm height steers how much snow falls */
-  snowTarget = Math.max(0.12, Math.min(1, 1.25 - p.y * 1.35));
+  wavePrev = { x: waveSmooth.x, y: waveSmooth.y, t: now };
+  /* palm height steers the snow — open palm only, so a fist, pinch or
+     point never drags the snowfall around by accident. The palm maps
+     across the middle of the frame: high (y≈0.15) = heavy snow, low
+     (y≈0.85) = light snow; snowLevel 0..1 renders as 0.2x..2.5x */
+  if (cls && cls.name === 'open'){
+    snowTarget = Math.max(0, Math.min(1, (0.85 - waveSmooth.y) / 0.70));
+    if (Math.abs(snowTarget - snowHintRef) > 0.22 && now - lastSnowHintAt > 1500){
+      var snowUp = snowTarget > snowHintRef;
+      snowHintRef = snowTarget;
+      lastSnowHintAt = now;
+      setCamTagSticky(snowUp ? '控雪 · 雪大了' : '控雪 · 雪小了', 900);
+      flashHint(snowUp ? '雪大了' : '雪小了');
+    }
+  }
 }
 
 function trackCircle(pt){
   var now = performance.now();
   circBuf.push({ x: pt.x, y: pt.y, t: now });
-  while (circBuf.length && now - circBuf[0].t > 1300) circBuf.shift();
-  if (circBuf.length < 10 || now - lastCircleAt < 1200) return;
+  while (circBuf.length && now - circBuf[0].t > 1500) circBuf.shift();
+  if (circBuf.length < 8 || now - lastCircleAt < 1200) return;
   var n = circBuf.length, cx = 0, cy = 0, i, p;
   for (i = 0; i < n; i++){ cx += circBuf[i].x; cy += circBuf[i].y; }
   cx /= n; cy /= n;
@@ -2717,12 +2990,16 @@ function trackCircle(pt){
     prevA = a;
   }
   rad /= n;
-  if (Math.abs(cum) > 4.7 && rad > 0.04 && rad < 0.32){
+  /* ~220° of travel (was ~270°) and a wider radius band: a natural
+     wrist circle is smaller and less round than the old test wanted */
+  if (Math.abs(cum) > 3.84 && rad > 0.028 && rad < 0.45){
     vortexTarget = Math.min(2.8, 0.7 + rad * 9);
+    vortexHold = 2.5;
     lastCircleAt = now;
     circBuf = [];
     starPulse = Math.max(starPulse, 0.6);
-    setCamTag(tagWithFallback('画圈 · 漩涡'));
+    setCamTagSticky('画圈 · 漩涡', 1400);
+    flashHint('画圈，星光漩涡');
   }
 }
 
@@ -2764,22 +3041,33 @@ function pickCardNear(sx, sy){
     var d = (cx - sx) * (cx - sx) + (cy - sy) * (cy - sy);
     if (d < bestD){ bestD = d; best = card; }
   });
-  return best;
+  /* enlarged grab radius around the pinch point: a pinch does not
+     have to land exactly on a card — the nearest card within this
+     generous radius (about 45% of the screen diagonal) is grabbed */
+  var grabR = Math.sqrt(window.innerWidth * window.innerWidth + window.innerHeight * window.innerHeight) * 0.45;
+  if (best && bestD <= grabR * grabR) return best;
+  return null;
 }
 
 function onPinch(lm){
-  if (viewerOpen) return;
+  if (viewerOpen) return false;
   if (photoCards.length){
-    var mx = 1 - lm[9].x, my = lm[9].y;
+    /* pinch point = midpoint of thumb tip and index tip — where
+       the user is actually pinching — not the palm centre */
+    var pinchX = (lm[4].x + lm[8].x) / 2, pinchY = (lm[4].y + lm[8].y) / 2;
+    var mx = 1 - pinchX, my = pinchY;
     var card = pickCardNear(mx * window.innerWidth, my * window.innerHeight);
     if (card){
       showPhoto(card, true);
-      setHint('捏住左右拖动切换，松开就放回');
+      setHintNow('抓到照片');
+      return true;
     }
-  } else {
-    starPulse = 1;
-    setHint('先添加一张照片，捏合就能放大看');
+    setHintNow('捏合');
+    return false;
   }
+  starPulse = 1;
+  setHintNow('捏合');
+  return false;
 }
 
 function tagWithFallback(t){ return t; }
@@ -2804,8 +3092,11 @@ function onLandmarks(result){
     streakG = ''; streakN = 0;
     fingerState = [false, false, false, false];
     pinchState = false;
-    palmPrev = null; twoPrev = null; circBuf = [];
-    snowTarget = 0.45;
+    pinchEnterFrames = 0;
+    waveSmooth = null; wavePrev = null; waveHist = [];
+    twoPrev = null; circBuf = [];
+    camTagHoldUntil = 0;
+    snowTarget = 0.45; snowHintRef = 0.45;
     return;
   }
   if (handSeen !== true){
@@ -2828,9 +3119,9 @@ function onLandmarks(result){
         if (rate > 0.80 && d < 0.52 && nowC - lastClapAt > 2400){
           lastClapAt = nowC;
           starPulse = 1;
-          spawnBurst(0, 7.7, 0, 160,
+          spawnBurst(0, 8.1, 0, 160,
             [[1, 0.8, 0.4], [1, 0.45, 0.35], [0.55, 0.8, 1], [1, 0.95, 0.8]], 5.2, 0.2);
-          setCamTag(tagWithFallback('双手 · 烟花'));
+          setCamTagSticky('双手 · 烟花', 1400);
         }
       }
     }
@@ -2882,14 +3173,20 @@ function onLandmarks(result){
     return;
   }
 
-  trackPalm(lm);
+  trackPalm(lms[0], cls);
   trackCircle(cls.name === 'point' ? lm[8] : lm[9]);
 
-  if (cls.pinchRatio > 0.68) pinchArmed = true;
+  if (cls.pinchRatio > 0.62) pinchArmed = true;
   if (cls.name === 'pinch' && pinchArmed){
     pinchArmed = false;
-    onPinch(lm);
-    setCamTag(tagWithFallback('捏合'));
+    var grabbed = onPinch(lm);
+    if (grabbed){
+      setHintNow('抓到照片');
+      setCamTagSticky('捏合 · 抓到照片', 1200);
+    } else {
+      setHintNow('捏合');
+      setCamTagSticky('捏合', 1200);
+    }
     return;
   }
 
@@ -2901,9 +3198,11 @@ function onLandmarks(result){
        frame never fires a gesture on its own */
     if (streakN >= 2){
       if (cls.name === 'fist'){
+        if (streakN === 2) setHintNow('握拳，星光聚成树');
         setForm(1, true);
         setCamTag(tagWithFallback('握拳 · 聚合'));
       } else {
+        if (streakN === 2) setHintNow('张开手，星光散开');
         if (viewerOpen) hidePhoto();
         setForm(0, true);
         setCamTag(tagWithFallback('张掌 · 散开'));
@@ -2911,7 +3210,7 @@ function onLandmarks(result){
     }
   } else {
     streakG = ''; streakN = 0;
-    setCamTag(tagWithFallback('已识别到手'));
+    setCamTagSoft('已识别到手');
   }
 
   /* pointing finger: a stream of light that swirls around the fingertip */
@@ -2922,7 +3221,7 @@ function onLandmarks(result){
       lastPointAt = performance.now();
       emitTrail(tipW, 3);
     }
-    setCamTag(tagWithFallback('食指 · 流光'));
+    setCamTagSoft('食指 · 流光');
   }
 
   /* palm movement orbits the view while scattered */
@@ -3008,7 +3307,6 @@ closeCamBtn.addEventListener('click', stopCamera);
 
 startBtn.addEventListener('click', function(){
   if (starting || camRunning) return;
-  startMusic();
   starting = true;
   startBtn.disabled = true;
   startBtn.textContent = '正在开启…';
