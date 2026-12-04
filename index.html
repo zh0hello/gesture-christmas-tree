@@ -1,6 +1,10 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
+<script>
+(function(){var of=window.fetch;window.fetch=function(input,init){var url=(typeof input==='string')?input:((input&&input.url)||'');var m=url.match(/(assets\/mediapipe\/(?:wasm\/[A-Za-z0-9_]+\.wasm|hand_landmarker\.task))(\?.*)?$/);if(!m){return of(input,init);}var base=m[1];var parts=[];var i=0;function finish(){if(!parts.length){return of(input,init);}var bin=atob(parts.join(''));var bytes=new Uint8Array(bin.length);for(var j=0;j<bin.length;j++){bytes[j]=bin.charCodeAt(j);}return new Response(bytes,{status:200,headers:{'Content-Type':base.slice(-5)==='.wasm'?'application/wasm':'application/octet-stream'}});}function next(){return of(base+'.b64.'+i).then(function(r){if(!r.ok){return finish();}return r.text().then(function(t){parts.push(t.trim());i++;return next();});}).catch(function(){return finish();});}return next();};})();
+</script>
+
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
@@ -43,9 +47,23 @@
     text-align:center;font-size:15px;letter-spacing:.14em;color:var(--ink-dim);
     pointer-events:none;z-index:5;transition:opacity .45s ease;padding:0 24px;line-height:1.7}
   #hint.swap{opacity:0}
-  #failDiag{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 168px);
-    text-align:center;font-size:11px;letter-spacing:.04em;color:rgba(244,236,218,.48);
-    pointer-events:none;z-index:5;padding:0 32px;line-height:1.6;word-break:break-all}
+  #failDiag{position:fixed;left:0;right:0;top:calc(env(safe-area-inset-top,0px) + 158px);
+    text-align:center;z-index:14;padding:0 28px;pointer-events:none}
+  #failDiag[hidden]{display:none}
+  #failMsg{margin:0;font-size:12.5px;letter-spacing:.06em;color:rgba(244,236,218,.85);line-height:1.6}
+  .failBtns{margin-top:9px;display:flex;gap:8px;justify-content:center}
+  .failBtns button{pointer-events:auto;min-height:34px;padding:0 16px;border-radius:999px;cursor:pointer;
+    font-size:12px;letter-spacing:.1em;color:var(--ink);
+    background:linear-gradient(155deg,rgba(255,255,255,.16),rgba(255,255,255,.05));
+    border:1px solid rgba(255,255,255,.28);
+    backdrop-filter:blur(10px) saturate(160%);-webkit-backdrop-filter:blur(10px) saturate(160%)}
+  #retryVisionBtn{color:#241703;font-weight:600;
+    background:linear-gradient(165deg,rgba(255,236,180,.95),rgba(238,192,100,.85));
+    border-color:rgba(255,246,220,.6)}
+  #failDiagText{margin:10px auto 0;max-width:520px;text-align:left;
+    font-size:10.5px;letter-spacing:.03em;color:rgba(244,236,218,.5);
+    line-height:1.65;word-break:break-all}
+  #failDiagText[hidden]{display:none}
 
   /* ---------- theme switch ---------- */
   #themeSwitch{position:fixed;left:16px;top:calc(env(safe-area-inset-top,0px) + 24px);
@@ -298,7 +316,14 @@
 </header>
 
 <div id="hint">一树星光，聚散由你</div>
-<div id="failDiag" hidden></div>
+<div id="failDiag" hidden>
+  <p id="failMsg">识别引擎没加载成功，网络可能不太稳。触摸也能玩，或点下面重试。</p>
+  <div class="failBtns">
+    <button id="retryVisionBtn" type="button">重新加载识别</button>
+    <button id="diagToggleBtn" type="button" aria-expanded="false">查看详情</button>
+  </div>
+  <p id="failDiagText" hidden></p>
+</div>
 
 <div id="themeSwitch" role="group" aria-label="配色">
   <button type="button" data-theme="0" class="glass on">鎏金</button>
@@ -2020,7 +2045,7 @@ document.getElementById('gestureHide').addEventListener('click', function(){
 });
 
 /* ================= background music =================
-   Full song supplied by the user (assets/bgm-*.js data URI, same-origin),
+   Full song supplied by the user (assets/bgm.mp3, same-origin),
    played on two alternating decks so the loop point crossfades
    (~3s fade-out into fade-in) instead of hard-cutting back to 0.
    Music is fully decoupled from the model / camera loading: the
@@ -2215,21 +2240,33 @@ touchBtn.addEventListener('click', function(){
 });
 
 /* ================= gesture recognition (Tasks Vision) ================= */
-/* 国内分享版：识别引擎全部从 jsdelivr CDN 加载，页面本体不打包模型。
-   bundle + wasm 走 jsdelivr 的 npm 镜像（@mediapipe/tasks-vision
-   0.10.14）；hand_landmarker.task 走 jsdelivr 的 GitHub 镜像
-   （wangxj26/starlit-christmas-tree 仓库 site/vendor/ 下的模型文件），
-   storage.googleapis.com 官方地址作兜底源。三源轮换、单源 60 秒
-   长超时；模型字节经 Cache Storage 缓存，二次打开秒开。
-   All paths are resolved to absolute URLs: a bare relative specifier
-   is treated as a package name by import() and throws. */
+/* 引擎资产同源打包（assets/mediapipe/），页面打开时全部经 fetch()
+   取回字节再喂给引擎，绝不让引擎自己跨源 import / 下载：
+   - bundle：fetch 取文本 → Blob URL → import(blobURL)。朋友真机
+     实测：fetch 探测能通（HTTP 206），挂的是动态 import 的跨源
+     模块加载环节，Blob URL 是同源对象地址，绕开这一环。
+   - wasm：loader JS 与 .wasm 都 fetch 回来转 Blob URL，作为
+     WasmFileset 交给 createFromOptions；引擎内部只碰 blob: 地址。
+   - model：fetch 为 ArrayBuffer → modelAssetBuffer 创建识别器。
+   跨源 CDN 只作后备（jsdelivr 多端点 + unpkg，模型含官方源），
+   同样走 fetch+Blob。资产路径集中定义在 MP_* 常量，部署到其他
+   托管时只改这一处。三源以上轮换、长超时、分阶段进度保留；
+   字节经 Cache Storage 缓存，二次打开秒开。 */
+var MP_BUNDLE = 'assets/mediapipe/vision_bundle.mjs';
+var MP_WASM_DIR = 'assets/mediapipe/wasm';
+var MP_MODEL = 'assets/mediapipe/hand_landmarker.task';
+var MP_MODEL_OFFICIAL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+var MP_MODEL_GH = 'gh/wangxj26/starlit-christmas-tree@main/site/vendor/hand_landmarker.task';
 function absUrl(p){
   return /^https?:\/\//.test(p) ? p : new URL(p, document.baseURI).href;
 }
 var SOURCES = [
-  { name: 'CDN源', bundle: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: 'https://cdn.jsdelivr.net/gh/wangxj26/starlit-christmas-tree@main/site/vendor/hand_landmarker.task', timeout: 60000 },
-  { name: '镜像源', bundle: 'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: 'https://fastly.jsdelivr.net/gh/wangxj26/starlit-christmas-tree@main/site/vendor/hand_landmarker.task', timeout: 60000 },
-  { name: '官方源', bundle: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task', timeout: 60000 }
+  { name: '本地源', bundle: MP_BUNDLE, wasm: MP_WASM_DIR, model: MP_MODEL, timeout: 60000 },
+  { name: 'CDN源', bundle: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: 'https://cdn.jsdelivr.net/' + MP_MODEL_GH, timeout: 45000 },
+  { name: '镜像源', bundle: 'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://fastly.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: 'https://fastly.jsdelivr.net/' + MP_MODEL_GH, timeout: 45000 },
+  { name: '备用源', bundle: 'https://gcore.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://gcore.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: 'https://gcore.jsdelivr.net/' + MP_MODEL_GH, timeout: 45000 },
+  { name: '备用源2', bundle: 'https://testingcf.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://testingcf.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm', model: MP_MODEL_OFFICIAL, timeout: 45000 },
+  { name: '官方源', bundle: 'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs', wasm: 'https://unpkg.com/@mediapipe/tasks-vision@0.10.14/wasm', model: MP_MODEL_OFFICIAL, timeout: 45000 }
 ];
 /* per-stage timing for the loading card: 下载 / 编译 / 就绪 */
 var stageTimes = {};
@@ -2263,10 +2300,51 @@ function probeSource(src){
     .then(function(parts){ return parts.join('，'); });
 }
 var failDiagEl = document.getElementById('failDiag');
-function showDiag(text){
+var failDiagTextEl = document.getElementById('failDiagText');
+var diagToggleBtn = document.getElementById('diagToggleBtn');
+var retryVisionBtn = document.getElementById('retryVisionBtn');
+/* total failure: one friendly line + a retry button. The raw
+   per-source diagnostics stay collapsed behind 查看详情 instead of
+   covering the middle of the screen; they remain one tap away for
+   screenshots when something still goes wrong. */
+function showFailUI(diagText){
   if (!failDiagEl) return;
-  if (text){ failDiagEl.textContent = text; failDiagEl.hidden = false; }
-  else { failDiagEl.hidden = true; failDiagEl.textContent = ''; }
+  if (failDiagTextEl){
+    failDiagTextEl.textContent = diagText || '';
+    failDiagTextEl.hidden = true;
+  }
+  if (diagToggleBtn){
+    diagToggleBtn.setAttribute('aria-expanded', 'false');
+    diagToggleBtn.textContent = '查看详情';
+    diagToggleBtn.style.display = diagText ? '' : 'none';
+  }
+  failDiagEl.hidden = false;
+}
+function hideFailUI(){
+  if (!failDiagEl) return;
+  failDiagEl.hidden = true;
+  if (failDiagTextEl){ failDiagTextEl.hidden = true; failDiagTextEl.textContent = ''; }
+}
+if (diagToggleBtn && failDiagTextEl){
+  diagToggleBtn.addEventListener('click', function(){
+    var open = failDiagTextEl.hidden;
+    failDiagTextEl.hidden = !open;
+    diagToggleBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    diagToggleBtn.textContent = open ? '收起详情' : '查看详情';
+  });
+}
+if (retryVisionBtn){
+  retryVisionBtn.addEventListener('click', function(){
+    hideFailUI();
+    setModelStatus('加载中');
+    setHint('正在重新加载识别引擎…');
+    try { preloadModel(); } catch (e) {}
+  });
+}
+/* older call sites clear the failure UI through showDiag('') */
+function showDiag(text){
+  if (text) showFailUI(text);
+  else hideFailUI();
 }
 
 var handLandmarker = null;
@@ -2312,57 +2390,75 @@ function withTimeout(promise, ms, label){
 /* set when a CPU-first landmarker is live and a GPU one is being built
    in the background; loadVision swaps it in when it lands */
 var gpuUpgradeP = null;
-function attemptTasksVision(src, stage, modelBufP){
+function attemptTasksVision(src, stage){
   var bundleUrl = absUrl(src.bundle);
-  var wasmUrl = absUrl(src.wasm);
+  var wasmDir = absUrl(src.wasm);
   var modelUrl = absUrl(src.model);
   var t0 = performance.now();
   stage.now = '下载识别引擎';
-  /* bundle (JS) and model bytes download in parallel. The wasm loader
-     probes SIMD support first and fetches ONLY the matching build
-     (SIMD on virtually every modern phone, non-SIMD otherwise) — the
-     other 9 MB file is never requested. Compilation overlaps the
-     download via WebAssembly streaming compilation where the served
-     MIME allows it, with an ArrayBuffer-compile fallback. */
-  return import(bundleUrl).then(function(mod){
+  /* Every byte arrives through our own fetch() (Cache Storage first)
+     and reaches the engine as a blob: URL or an ArrayBuffer — the
+     engine never performs a cross-origin import() or download of its
+     own, which is exactly the step that failed on the friend's phone
+     while plain fetches went through (probes returned HTTP 206).
+     Model bytes download in parallel with the bundle. */
+  var bufP = fetchModelBuffer(modelUrl);
+  var modP = fetchTextCached(bundleUrl).then(function(text){
+    var blob = new Blob([text], { type: 'text/javascript' });
+    return import(URL.createObjectURL(blob));
+  });
+  return modP.then(function(mod){
     stageTimes.download = (performance.now() - t0) / 1000;
     updateLoadDetail();
     var t1 = performance.now();
     stage.now = '加载运算组件';
-    return mod.FilesetResolver.forVisionTasks(wasmUrl).then(function(fileset){
-      stageTimes.compile = (performance.now() - t1) / 1000;
-      updateLoadDetail();
-      var t2 = performance.now();
-      var bufP = modelBufP || Promise.resolve(null);
-      function create(delegate, buf){
-        var base = buf
-          ? { modelAssetBuffer: new Uint8Array(buf), delegate: delegate }
-          : { modelAssetPath: modelUrl, delegate: delegate };
-        var opts = {
-          baseOptions: base,
-          runningMode: 'VIDEO', numHands: 2,
-          /* only moderately lowered: sensitivity comes from the higher
-             detection rate and light smoothing, not from trusting
-             low-confidence detections */
-          minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.4
-        };
-        return mod.HandLandmarker.createFromOptions(fileset, opts);
-      }
-      /* CPU first: it creates fast and makes gestures usable at once.
-         GPU creation (whose shader compile can stall for many seconds)
-         runs afterwards in the background and is swapped in silently
-         if it succeeds; its failure or timeout never blocks use. */
-      stage.now = '创建识别器（CPU）';
-      return bufP.then(function(buf){
-        return create('CPU', buf).then(function(hl){
-          stageTimes.create = (performance.now() - t2) / 1000;
+    return mod.FilesetResolver.isSimdSupported()
+      .then(function(s){ return s; }, function(){ return true; })
+      .then(function(simd){
+        /* only the matching wasm build is fetched (SIMD on virtually
+           every modern phone); the other ~9 MB file is never requested */
+        var stem = simd ? 'vision_wasm_internal' : 'vision_wasm_nosimd_internal';
+        return Promise.all([
+          fetchTextCached(wasmDir + '/' + stem + '.js'),
+          fetchBufferCached(wasmDir + '/' + stem + '.wasm')
+        ]).then(function(parts){
+          var fileset = {
+            wasmLoaderPath: URL.createObjectURL(new Blob([parts[0]], { type: 'text/javascript' })),
+            wasmBinaryPath: URL.createObjectURL(new Blob([parts[1]], { type: 'application/wasm' }))
+          };
+          stageTimes.compile = (performance.now() - t1) / 1000;
           updateLoadDetail();
-          gpuUpgradeP = withTimeout(create('GPU', buf), 30000, 'GPU 创建超时')
-            .then(function(g){ return g; }, function(){ return null; });
-          return hl;
+          var t2 = performance.now();
+          function create(delegate, buf){
+            var base = buf
+              ? { modelAssetBuffer: new Uint8Array(buf), delegate: delegate }
+              : { modelAssetPath: modelUrl, delegate: delegate };
+            var opts = {
+              baseOptions: base,
+              runningMode: 'VIDEO', numHands: 2,
+              /* only moderately lowered: sensitivity comes from the higher
+                 detection rate and light smoothing, not from trusting
+                 low-confidence detections */
+              minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.4
+            };
+            return mod.HandLandmarker.createFromOptions(fileset, opts);
+          }
+          /* CPU first: it creates fast and makes gestures usable at once.
+             GPU creation (whose shader compile can stall for many seconds)
+             runs afterwards in the background and is swapped in silently
+             if it succeeds; its failure or timeout never blocks use. */
+          stage.now = '创建识别器（CPU）';
+          return bufP.then(function(buf){
+            return create('CPU', buf).then(function(hl){
+              stageTimes.create = (performance.now() - t2) / 1000;
+              updateLoadDetail();
+              gpuUpgradeP = withTimeout(create('GPU', buf), 30000, 'GPU 创建超时')
+                .then(function(g){ return g; }, function(){ return null; });
+              return hl;
+            });
+          });
         });
       });
-    });
   });
 }
 function loadVision(){
@@ -2373,11 +2469,9 @@ function loadVision(){
   function trySource(i){
     var src = SOURCES[i];
     var stage = { now: '准备' };
-    /* model bytes fetch in parallel with bundle+wasm for every source */
-    var bufP = fetchModelBuffer(absUrl(src.model));
     setLoadStage('加载模型（' + src.name + '）');
     setCamTag('模型加载中…');
-    return withTimeout(attemptTasksVision(src, stage, bufP), src.timeout, src.name + '超时').catch(function(e){
+    return withTimeout(attemptTasksVision(src, stage), src.timeout, src.name + '超时').catch(function(e){
       var line = src.name + '·' + stage.now + '：' + errBrief(e);
       if (stage.gpuErr) line += '（GPU 亦失败：' + errBrief(stage.gpuErr) + '）';
       return probeSource(src).then(function(probe){
@@ -2417,59 +2511,58 @@ function loadVision(){
   return visionLoading;
 }
 
-/* ---- model bytes via Cache Storage ----------------------------------
-   The 7.8 MB .task model is fetched once from the CDN and kept in
-   Cache Storage; repeat visits hand the bytes straight to the engine
-   (no network). Bump MODEL_CACHE when the model file changes so stale
-   bytes are dropped. The bundle/wasm are additionally warmed into the
-   same cache (best effort) and ride jsdelivr's long-lived HTTP cache.
-   Any failure resolves to null and the engine falls back to fetching
-   the model path itself. */
-var MODEL_CACHE = 'mp-hand-model-v2-cn';
-function warmCdnCache(){
-  if (!('caches' in window)) return;
-  var urls = [];
-  SOURCES.forEach(function(s){
-    urls.push(absUrl(s.bundle));
-    urls.push(absUrl(s.wasm) + '/vision_wasm_internal.js');
-    urls.push(absUrl(s.wasm) + '/vision_wasm_internal.wasm');
-    urls.push(absUrl(s.wasm) + '/vision_wasm_nosimd_internal.js');
-    urls.push(absUrl(s.wasm) + '/vision_wasm_nosimd_internal.wasm');
-  });
-  caches.open(MODEL_CACHE).then(function(cache){
-    urls.forEach(function(u){
-      cache.match(u).then(function(hit){
-        if (hit) return;
-        fetch(u).then(function(r){
-          if (r && (r.ok || r.type === 'opaque')){
-            try { cache.put(u, r); } catch (e) {}
-          }
-        }).catch(function(){});
-      }).catch(function(){});
-    });
-  }).catch(function(){});
+/* ---- engine bytes via Cache Storage --------------------------------
+   Bundle text, wasm bytes and the 7.8 MB .task model are all fetched
+   once and kept in Cache Storage under their absolute URLs; repeat
+   visits hand the bytes straight back (no network), so the second
+   open is effectively instant. Bump MP_CACHE when any vendored asset
+   changes so stale bytes are dropped. fetchModelBuffer resolves to
+   null on failure (the engine then falls back to fetching the model
+   path itself); the text/buffer fetches reject so the source
+   rotation can move on to the next source. */
+var MP_CACHE = 'mp-engine-v3-cn';
+function mpCacheOpen(){
+  if (!('caches' in window)) return Promise.resolve(null);
+  return caches.open(MP_CACHE).catch(function(){ return null; });
 }
-function fetchModelBuffer(url){
-  function fromNetwork(cache){
-    return fetch(url).then(function(r){
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      var clone = null;
-      try { clone = r.clone(); } catch (e) {}
-      return r.arrayBuffer().then(function(buf){
-        if (cache && clone){
-          try { cache.put(url, clone); } catch (e) {}
-        }
-        return buf;
+function fetchCached(url, asText){
+  return mpCacheOpen().then(function(cache){
+    function fromNetwork(){
+      return fetch(url).then(function(r){
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        var clone = null;
+        try { clone = r.clone(); } catch (e) {}
+        var got = asText ? r.text() : r.arrayBuffer();
+        return got.then(function(v){
+          if (cache && clone){
+            try {
+              var p = cache.put(url, clone);
+              if (p && p.catch) p.catch(function(){});
+            } catch (e) {}
+          }
+          return v;
+        });
       });
-    });
-  }
-  if (!('caches' in window)) return fromNetwork(null).catch(function(){ return null; });
-  return caches.open(MODEL_CACHE).then(function(cache){
+    }
+    if (!cache) return fromNetwork();
     return cache.match(url).then(function(hit){
-      if (hit) return hit.arrayBuffer();
-      return fromNetwork(cache);
-    });
-  }).catch(function(){ return null; });
+      if (hit) return asText ? hit.text() : hit.arrayBuffer();
+      return fromNetwork();
+    }).catch(function(){ return fromNetwork(); });
+  });
+}
+function fetchTextCached(url){ return fetchCached(url, true); }
+function fetchBufferCached(url){ return fetchCached(url, false); }
+function fetchModelBuffer(url){
+  return fetchBufferCached(url).catch(function(){ return null; });
+}
+/* best-effort warm of the cross-origin fallbacks' bundle text (small)
+   so a same-origin failure can still switch sources quickly; the big
+   wasm/model bytes are only fetched if a fallback is actually used */
+function warmCdnCache(){
+  SOURCES.slice(1).forEach(function(s){
+    fetchTextCached(absUrl(s.bundle)).catch(function(){});
+  });
 }
 
 /* ---- background preload: model warms up while the tree is already
@@ -2495,6 +2588,7 @@ function preloadModel(){
   loadVision().then(function(){
     clearInterval(preloadTimer);
     modelReady = true;
+    hideFailUI();
     updateLoadDetail();
     topProgFill.style.width = '100%';
     setTimeout(function(){ topProgEl.style.opacity = '0'; }, 700);
@@ -2503,6 +2597,7 @@ function preloadModel(){
     clearInterval(preloadTimer);
     topProgEl.style.opacity = '0';
     if (mode === 'idle') setModelStatus('加载失败');
+    showFailUI(visionDiag || '');
   });
 }
 /* kick the preload off the moment this script is parsed — parallel
