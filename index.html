@@ -360,12 +360,16 @@
    (muted autoplay is allowed) and the very first touch anywhere
    unmutes it inside that same gesture — the song is already
    mid-play, so the sound simply comes out, no restart, no gap.
-   The button toggles straight off audio.paused. Once the user
-   switches music off, nothing here ever turns it back on — but a
-   pause the user never asked for (starting the camera and loading
-   the gesture model steal the audio session on many phones, and
-   the song dies mid-play) heals itself: see the self-healing
-   block below. */
+   The button is a STRICT toggle over three states: playing with
+   sound → tap pauses at once (button dims); paused → tap resumes
+   at once (button turns gold); rolling muted in the awaiting
+   state → tap turns the sound on, it never pauses. Once the user
+   pauses, nothing here ever turns the music back on — but a pause
+   the user never asked for (starting the camera and loading the
+   gesture model steal the audio session on many phones, and the
+   song dies mid-play) heals itself: see the self-healing block
+   below. Self-healing only ever rescues pauses the user did not
+   make; a user pause disarms it until the next tap resumes. */
 (function(){
   "use strict";
   var bgm = document.getElementById('bgm');
@@ -468,12 +472,29 @@
   if (btn){
     btn.addEventListener('click', function(){
       gestured = true;
-      autoHeal = true;
-      quickRepauses = 0;
-      if (bgm.paused){
+      if (!bgm.paused && bgm.muted && !off){
+        /* Awaiting state: rolling silently because sound-on
+           autoplay was refused. A tap here means "sound on" —
+           unmute in place inside this very gesture; the track
+           keeps its position and this tap must NEVER read as a
+           pause, even though the element is technically playing. */
         off = false;
-        playAudible();   /* play() fires synchronously inside this click */
+        autoHeal = true;
+        quickRepauses = 0;
+        try { bgm.muted = false; bgm.volume = 0.3; } catch (e) {}
+      } else if (bgm.paused){
+        /* Paused (by the user earlier, or never got started):
+           resume with sound, synchronously inside this click,
+           and re-arm the self-healing watchdog. */
+        off = false;
+        autoHeal = true;
+        quickRepauses = 0;
+        playAudible();
       } else {
+        /* Playing with sound: the user's own pause — the only
+           pause that sticks. off is set BEFORE pause() so the
+           pause listener and the watchdog both stand down; they
+           stay down until the next tap resumes playback. */
         off = true;
         clearResume();
         try { bgm.pause(); } catch (e) {}
