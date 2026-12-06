@@ -195,7 +195,7 @@
   .stage.mirrored{ transform:scaleX(-1); }
   .s-prev,.s-next{ color:var(--faint); line-height:1.5; min-height:1.5em; }
   .s-prev{ font-size:calc(var(--fs) * .52); }
-  .s-next{ font-size:calc(var(--fs) * .52); }
+  .s-next{ font-size:26px; color:var(--text); opacity:.8; }
   .s-cur{
     font-size:var(--fs); font-weight:700; line-height:1.45; color:var(--text);
     min-height:1.45em; overflow-wrap:anywhere;
@@ -338,7 +338,7 @@
     }
     #view-run .stage{ grid-area:stage; min-height:0; height:100%; padding:10px 22px; gap:12px; justify-content:center; }
     #view-run .s-prev{ font-size:20px; }
-    #view-run .s-next{ font-size:22px; }
+    #view-run .s-next{ font-size:26px; }
     #view-run .s-cur{ font-size:clamp(30px,7vh,64px); line-height:1.35; }
     #view-run .s-prev:empty, #view-run .s-next:empty{ display:none; min-height:0; }
     #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; overflow:visible; padding:8px 12px calc(8px + env(safe-area-inset-bottom)); }
@@ -391,7 +391,7 @@
   }
   body.rot-cw #view-run .stage, body.rot-ccw #view-run .stage{ grid-area:stage; min-height:0; height:100%; padding:10px 22px; gap:12px; justify-content:center; }
   body.rot-cw #view-run .s-prev, body.rot-ccw #view-run .s-prev{ font-size:20px; }
-  body.rot-cw #view-run .s-next, body.rot-ccw #view-run .s-next{ font-size:22px; }
+  body.rot-cw #view-run .s-next, body.rot-ccw #view-run .s-next{ font-size:26px; }
   body.rot-cw #view-run .s-cur, body.rot-ccw #view-run .s-cur{ font-size:clamp(30px,7vw,64px); line-height:1.35; }
   body.rot-cw #view-run .s-prev:empty, body.rot-cw #view-run .s-next:empty,
   body.rot-ccw #view-run .s-prev:empty, body.rot-ccw #view-run .s-next:empty{ display:none; min-height:0; }
@@ -543,6 +543,11 @@
     <div class="lab">识别灵敏度</div>
     <div class="seg-ctl" id="set-sens"></div>
     <div style="font-size:12px;color:var(--dim);margin-top:8px;line-height:1.5">保守最准，偶尔需点一下；灵敏跳得快，但更容易误跳。</div>
+  </div>
+  <div class="set-row">
+    <div class="lab">提前量</div>
+    <div class="seg-ctl" id="set-lead"></div>
+    <div style="font-size:12px;color:var(--dim);margin-top:8px;line-height:1.5">提前档更早跳句，让你提前看到下一句；识别没跟上时仍不会乱跳。</div>
   </div>
   <div class="set-row">
     <div class="lab">识别测试</div>
@@ -739,12 +744,13 @@ const MODES=[
   {id:"manual",name:"手动",     desc:"点按或滑动翻页，节奏完全自己控制。"}
 ];
 const modeName=id=>(MODES.find(m=>m.id===id)||MODES[0]).name;
-let prefs={ fontSize:40, mode:"smart", speed:1, mirror:false, sens:"safe", orient:"port" };
+let prefs={ fontSize:40, mode:"smart", speed:1, mirror:false, sens:"safe", orient:"port", lead:"1" };
 let hadStoredPrefs=false;
 try{
   const raw=localStorage.getItem("teleprompter-prefs-v1");
   if(raw){ const p=JSON.parse(raw); if(p&&typeof p==="object"){ prefs=Object.assign(prefs,p); hadStoredPrefs=true; } }
 }catch(e){}
+if(["sync","0.5","1"].indexOf(prefs.lead)<0) prefs.lead="1";
 if(!hadStoredPrefs&&window.matchMedia&&matchMedia("(orientation: landscape)").matches) prefs.fontSize=46;
 const SENS={
   safe:{a:0.78,b:0.92,confirm:0.55,sil:800,vadSil:900,vadSilAct:1300,vadRatio:0.45},
@@ -759,6 +765,14 @@ function isActionBlock(s){
   return ACT_HINTS.some(h=>act.indexOf(h)>=0);
 }
 function sensParams(){ return SENS[prefs.sens]||SENS.safe; }
+/* 提前量：sync=同步（现有保守判定）；0.5 / 1=提前档，放宽句尾要求更早推进。
+   ptrOff：匹配指针 p 需达到 len+ptrOff（-1=已念到倒数第 2 字，0=已念到最后一个字）；
+   vadSil：VAD 定版确认的静音门槛（毫秒）；vadRatio：定版确认所需的最低识别比例（null=沿用灵敏度档的 confirm） */
+function leadParams(){
+  if(prefs.lead==="1") return { directRatio:0.85, ptrOff:-1, vadSil:350, vadRatio:0.7 };
+  if(prefs.lead==="0.5") return { directRatio:0.9, ptrOff:0, vadSil:450, vadRatio:null };
+  return null;
+}
 function savePrefs(){ try{ localStorage.setItem("teleprompter-prefs-v1", JSON.stringify(prefs)); }catch(e){} }
 
 /* ================= 状态 ================= */
@@ -1008,7 +1022,7 @@ function updateClock(){
   $("s-prog").style.width=(p*100)+"%";
 }
 function autoDurationMs(s){ return Math.max(1.2, s.hzCount/4.3/prefs.speed); } // 返回秒
-function minShowMs(s){ return clamp(s.hzCount*170,1000,3500); }
+function minShowMs(s){ const base=clamp(s.hzCount*170,1000,3500); return prefs.lead==="sync"?base:base*0.8; }
 
 /* ================= 麦克风 / VAD ================= */
 let micStream=null, audioCtx=null, analyser=null, micStarting=false, micFailed=false;
@@ -1108,9 +1122,14 @@ function micTick(now){
             /* 短句：识别难以凑够比例，靠停顿确认，但门槛更严 */
             if(speechDur>=400&&silDur>=750&&shownOk) adv=true;
           }else{
-            /* 识别存活时，静音单独永不推进：必须识别也对上且念到句尾，静音只作确认 */
+            /* 识别存活时，静音单独永不推进：必须识别也对上且念到句尾，静音只作确认；
+               提前档放宽：静音门槛与比例要求降低，指针到句尾区域即可（底线不变） */
             const P=sensParams();
-            if(speechDur>=500&&silDur>=P.sil&&shownOk&&asrRatio>=P.confirm&&asrTailDone) adv=true;
+            const L=leadParams();
+            const silNeed=L?L.vadSil:P.sil;
+            const ratioNeed=(L&&L.vadRatio!=null)?L.vadRatio:P.confirm;
+            const tailOk=L?(asrTailDone||asrPtr>=s.target.length+L.ptrOff):asrTailDone;
+            if(speechDur>=500&&silDur>=silNeed&&shownOk&&asrRatio>=ratioNeed&&tailOk) adv=true;
           }
         }else{
           /* 纯 VAD（停顿跳句模式，或识别不可用）：加严防乱跳——
@@ -1141,7 +1160,7 @@ function updateListenLabel(){
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 const ASR_LANGS=["zh-CN","cmn-Hans-CN","zh"];   /* 语言兜底顺序 */
 let recog=null, recogRunning=false;
-let asrFinalBuf="", asrRatio=0, asrBase=0, asrTailDone=false, asrHitSet=new Set();
+let asrFinalBuf="", asrRatio=0, asrBase=0, asrTailDone=false, asrHitSet=new Set(), asrPtr=0;
 /* 错误处理与重试状态 */
 let lastAsrError="（暂无）", lastAsrText="";
 let asrErrStreak=0;                 /* 连续失败计数（no-speech / aborted 不计入） */
@@ -1153,7 +1172,7 @@ function asrSupported(){ return !!SR; }
 function asrAlive(){ return (asrSupported() && !asrDegraded) || ondevState==="active"; }
 function asrResetMatch(){
   /* 水位隔离：只认水位之后新产生的 final 文本，旧句的词不污染新句 */
-  asrBase=asrFinalBuf.length; asrRatio=0; asrTailDone=false; asrHitSet=new Set();
+  asrBase=asrFinalBuf.length; asrRatio=0; asrTailDone=false; asrHitSet=new Set(); asrPtr=0;
 }
 function clearAsrRetry(){ if(asrRetryTimer){ clearTimeout(asrRetryTimer); asrRetryTimer=null; } }
 function resetAsrHealth(){
@@ -1255,7 +1274,7 @@ function renderAsrTestInfo(){
 }
 function matchASR(effText){
   const s=FLAT[cur];
-  if(!s||!s.target){ asrRatio=0; asrTailDone=false; asrHitSet=new Set(); return; }
+  if(!s||!s.target){ asrRatio=0; asrTailDone=false; asrHitSet=new Set(); asrPtr=0; return; }
   if(!inRun||paused||finished||prefs.mode!=="smart") return;
   const T=s.target, len=T.length;
   /* 识别文本只取汉字 */
@@ -1276,11 +1295,16 @@ function matchASR(effText){
   }
   asrRatio=len?(hits+tol*0.5)/len:0;
   asrTailDone=(p>=len)&&tailHit;
+  asrPtr=p;
   asrHitSet=hitSet;
   renderCurrentHighlight(hitSet);
   /* 宁可晚跳不可错跳：高比例且念到句尾，或几乎全对上，才推进 */
   const P=sensParams();
-  if((asrRatio>=P.a&&asrTailDone)||asrRatio>=P.b){
+  const L=leadParams();
+  if(L){
+    /* 提前档：比例达标且指针已进入句尾区域即可推进；比例不达标或指针没到尾部，永不提前跳 */
+    if(asrRatio>=L.directRatio&&p>=len+L.ptrOff) triggerAdvance();
+  }else if((asrRatio>=P.a&&asrTailDone)||asrRatio>=P.b){
     triggerAdvance();
   }
 }
@@ -1447,7 +1471,7 @@ function loadOndevice(auto){
 
 /* ---- 触发节奏（实时跟读）：说话期间连续推理——Worker 空闲且正在说话就立刻发下一轮，
        result 回来时若还在说话马上接着发，每次 result 都刷新变黄进度；
-       停顿（静音≥500ms）发最后一轮定版推理，按现有判定推进；
+       停顿（静音达到定版门槛，默认 500ms、提前档更短）发最后一轮定版推理，按现有判定推进；
        发音频前先查增量：比上一轮新增不足 0.3 秒就跳过，防空转（定版轮不查增量，确保句尾能定版） ---- */
 let odSpkStart=0, odSilStart=0, odSegFired=false, odLastSentAbs=0, odFinalPending=false;
 function ondevResetSegment(){
@@ -1476,7 +1500,9 @@ function ondevVadTick(now){
     if(!odBusy) ondevSendAudio(false);   /* 说话中连续推理：空闲就发，不等固定间隔 */
   }else if(odSpkStart){
     if(!odSilStart) odSilStart=now;
-    if(!odSegFired&&odSilStart-odSpkStart>=400&&now-odSilStart>=500){
+    const L=leadParams();
+    const silNeed=L?L.vadSil:500;   /* 提前档：定版轮更早触发（450 / 350ms） */
+    if(!odSegFired&&odSilStart-odSpkStart>=400&&now-odSilStart>=silNeed){
       odSegFired=true;
       if(odBusy) odFinalPending=true;   /* 正忙：等当前 result 回来立刻补发定版轮 */
       else ondevSendAudio(true);
@@ -1667,6 +1693,18 @@ function renderSens(){
   });
 }
 
+function renderLead(){
+  const box=$("set-lead"); if(!box) return;
+  box.innerHTML="";
+  [["sync","同步"],["0.5","提前0.5秒"],["1","提前1秒"]].forEach(pair=>{
+    const b=document.createElement("button"); b.type="button";
+    b.className="btn small"+(prefs.lead===pair[0]?" sel":"");
+    b.textContent=pair[1];
+    b.addEventListener("click",()=>{ prefs.lead=pair[0]; savePrefs(); renderLead(); });
+    box.appendChild(b);
+  });
+}
+
 /* ================= 事件绑定 ================= */
 $("btn-mic-test").addEventListener("click",async()=>{
   const ok=await startMic();
@@ -1778,6 +1816,7 @@ document.addEventListener("keydown",e=>{
 renderChecklist($("pre-list"),PRE);
 renderModes();
 renderSens();
+renderLead();
 renderAsrTestInfo();
 updateOndevUI();
 syncSettings();
