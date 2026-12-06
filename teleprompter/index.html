@@ -692,10 +692,17 @@ try{
 }catch(e){}
 if(!hadStoredPrefs&&window.matchMedia&&matchMedia("(orientation: landscape)").matches) prefs.fontSize=46;
 const SENS={
-  safe:{a:0.78,b:0.92,confirm:0.55,sil:800,vadSil:900,vadRatio:0.4},
-  std:{a:0.68,b:0.82,confirm:0.45,sil:650,vadSil:750,vadRatio:0.3},
-  fast:{a:0.58,b:0.72,confirm:0.35,sil:550,vadSil:600,vadRatio:0.25}
+  safe:{a:0.78,b:0.92,confirm:0.55,sil:800,vadSil:900,vadSilAct:1300,vadRatio:0.45},
+  std:{a:0.68,b:0.82,confirm:0.45,sil:650,vadSil:750,vadSilAct:1000,vadRatio:0.35},
+  fast:{a:0.58,b:0.72,confirm:0.35,sil:550,vadSil:600,vadSilAct:800,vadRatio:0.3}
 };
+/* 操作块判定：本句所在块的操作文本含动手作词时，纯 VAD 用更长的静音门槛，防操作停顿误跳 */
+const ACT_HINTS=["切 IDEA","打开","指","点","Alt+Tab"];
+function isActionBlock(s){
+  const b=PARTS[s.part]&&PARTS[s.part].blocks[s.block];
+  const act=b?b.act:"";
+  return ACT_HINTS.some(h=>act.indexOf(h)>=0);
+}
 function sensParams(){ return SENS[prefs.sens]||SENS.safe; }
 function savePrefs(){ try{ localStorage.setItem("teleprompter-prefs-v1", JSON.stringify(prefs)); }catch(e){} }
 
@@ -779,7 +786,10 @@ function updateModeLabel(){
   let label=modeName(prefs.mode);
   if(prefs.mode==="smart"){
     if(!asrSupported()) label="停顿跳句（识别不可用）";
-    else if(asrDegraded) label=asrGaveUp?"停顿跳句（识别不可用）":"停顿跳句（识别重试中）";
+    else if(asrDegraded){
+      const errSuffix=(lastAsrError&&lastAsrError!=="（暂无）")?("·"+lastAsrError):"";
+      label=asrGaveUp?("停顿跳句（识别不可用"+errSuffix+"）"):("停顿跳句（识别重试中"+errSuffix+"）");
+    }
   }
   $("tb-mode").textContent=label;
 }
@@ -1039,7 +1049,8 @@ function micTick(now){
              句中短停顿不到静音门槛，永不触发 */
           const P=sensParams();
           const needSpeech=Math.max(600, s.hzCount/4.5*1000*P.vadRatio);
-          if(speechDur>=needSpeech&&silDur>=P.vadSil&&shownOk) adv=true;
+          const silNeed=isActionBlock(s)?P.vadSilAct:P.vadSil;
+          if(speechDur>=needSpeech&&silDur>=silNeed&&shownOk) adv=true;
         }
         if(adv){
           vadReset();
@@ -1135,6 +1146,7 @@ function startASR(isRetry){
       const err=(e&&e.error)||"unknown";
       lastAsrError=err;
       renderAsrTestInfo();
+      updateModeLabel();   /* 标签实时带上最近错误名，截图一眼能看到错因 */
       /* 语言兜底：zh-CN → cmn-Hans-CN → zh，onend 里换语言立刻重启 */
       if(err==="language-not-supported"&&asrLangIdx<ASR_LANGS.length-1){
         asrLangIdx++;
@@ -1406,6 +1418,7 @@ $("btn-asr-test").addEventListener("click",()=>{
     tr.onerror=e=>{
       lastAsrError=(e&&e.error)||"unknown";
       renderAsrTestInfo();
+      updateModeLabel();
     };
     tr.onend=()=>{ if(testRecog===tr) testRecog=null; };
     tr.start();
