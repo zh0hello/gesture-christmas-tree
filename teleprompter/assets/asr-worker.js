@@ -41,7 +41,7 @@ async function init(){
   if (typeof pipeline !== 'function') throw new Error('transformers module missing pipeline');
   env.allowRemoteModels = true;
   env.allowLocalModels = false;
-  env.useBrowserCache = true;
+  env.useBrowserCache = false;
   env.backends.onnx.wasm.wasmPaths = {
     'ort-wasm-simd.wasm': './ort/ort-wasm-simd.wasm',
     'ort-wasm.wasm': './ort/ort-wasm.wasm',
@@ -63,7 +63,15 @@ async function init(){
       break;
     } catch (e){ lastErr = e; transcriber = null; }
   }
-  if (!transcriber) throw lastErr || new Error('pipeline init failed');
+  if (!transcriber){
+    let diag = '';
+    try {
+      const r = await origFetch('https://hf-mirror.com/Xenova/whisper-base/resolve/main/config.json');
+      const j = await r.json();
+      diag = ' [cfg type=' + j.model_type + ' arch=' + JSON.stringify(j.architectures) + ']';
+    } catch (e){ diag = ' [cfg fetch fail]'; }
+    throw new Error(String(lastErr && lastErr.message || lastErr) + diag);
+  }
   self.postMessage({ type: 'ready' });
 }
 
