@@ -498,6 +498,12 @@
     <div style="font-size:12px;color:var(--dim);margin-top:8px;line-height:1.5">保守最准，偶尔需点一下；灵敏跳得快，但更容易误跳。</div>
   </div>
   <div class="set-row">
+    <div class="lab">识别测试</div>
+    <button class="btn small" id="btn-asr-test" type="button">测试识别</button>
+    <div id="asr-test-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7"></div>
+    <div style="font-size:12px;color:var(--dim);margin-top:6px;line-height:1.5">点「测试识别」后随便说一句话，这里会显示接口、最近错误和识别到的文字，出问题截图发我看。</div>
+  </div>
+  <div class="set-row">
     <div class="lab">自动滚动语速</div>
     <div class="rowflex">
       <input type="range" id="set-speed" min="0.75" max="1.35" step="0.05" value="1" />
@@ -771,7 +777,10 @@ function syncSettings(){
 }
 function updateModeLabel(){
   let label=modeName(prefs.mode);
-  if(prefs.mode==="smart"&&!asrAlive()) label="停顿跳句（识别不可用）";
+  if(prefs.mode==="smart"){
+    if(!asrSupported()) label="停顿跳句（识别不可用）";
+    else if(asrDegraded) label=asrGaveUp?"停顿跳句（识别不可用）":"停顿跳句（识别重试中）";
+  }
   $("tb-mode").textContent=label;
 }
 
@@ -1050,28 +1059,71 @@ function updateListenLabel(){
 
 /* ================= 语音识别 ASR ================= */
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
-let recog=null, recogRunning=false, asrDisabled=false, asrErrStreak=0;
+const ASR_LANGS=["zh-CN","cmn-Hans-CN","zh"];   /* 语言兜底顺序 */
+let recog=null, recogRunning=false;
 let asrFinalBuf="", asrRatio=0, asrBase=0, asrTailDone=false, asrHitSet=new Set();
+/* 错误处理与重试状态 */
+let lastAsrError="（暂无）", lastAsrText="";
+let asrErrStreak=0;                 /* 连续失败计数（no-speech / aborted 不计入） */
+let asrDegraded=false;              /* 已降级为停顿跳句（非永久） */
+let asrGaveUp=false;                /* 重试次数用尽，不再重试 */
+let asrRetryCount=0, asrRetryTimer=null;
+let asrLangIdx=0, asrLangRestart=false;
 function asrSupported(){ return !!SR; }
-function asrAlive(){ return asrSupported() && !asrDisabled; }
+function asrAlive(){ return asrSupported() && !asrDegraded; }
 function asrResetMatch(){
   /* 水位隔离：只认水位之后新产生的 final 文本，旧句的词不污染新句 */
   asrBase=asrFinalBuf.length; asrRatio=0; asrTailDone=false; asrHitSet=new Set();
 }
-function startASR(){
-  if(!asrSupported()||asrDisabled||recogRunning) return;
+function clearAsrRetry(){ if(asrRetryTimer){ clearTimeout(asrRetryTimer); asrRetryTimer=null; } }
+function resetAsrHealth(){
+  clearAsrRetry();
+  asrErrStreak=0; asrDegraded=false; asrGaveUp=false; asrRetryCount=0;
+}
+function scheduleAsrRetry(){
+  if(asrRetryTimer||asrGaveUp||!asrSupported()) return;
+  if(asrRetryCount>=6){ asrGaveUp=true; updateModeLabel(); return; }
+  asrRetryTimer=setTimeout(()=>{
+    asrRetryTimer=null;
+    if(!inRun||finished||prefs.mode!=="smart"||!asrDegraded) return;
+    asrRetryCount++;
+    startASR(true);
+  },15000);
+}
+function degradeASR(){
+  if(asrDegraded) return;
+  asrDegraded=true;
+  stopASR();
+  updateModeLabel();
+  if(inRun) toast("语音识别暂时不可用，已切换停顿跳句，会自动重试");
+  scheduleAsrRetry();
+}
+function recoverASR(){
+  asrErrStreak=0;
+  if(!asrDegraded) return;
+  asrDegraded=false; asrGaveUp=false; asrRetryCount=0;
+  clearAsrRetry();
+  updateModeLabel();
+  if(inRun) toast("语音识别已恢复，跟读继续");
+}
+function startASR(isRetry){
+  if(!asrSupported()||recogRunning) return;
   if(prefs.mode!=="smart") return;
+  if(asrDegraded&&!isRetry) return;   /* 降级期间只许定时重试启动 */
   try{
     recog=new SR();
-    recog.lang="zh-CN"; recog.continuous=true; recog.interimResults=true;
+    recog.lang=ASR_LANGS[asrLangIdx]; recog.continuous=true; recog.interimResults=true;
     recog.onresult=e=>{
-      asrErrStreak=0;
-      let interim="";
+      let interim="", fin="";
       for(let i=e.resultIndex;i<e.results.length;i++){
         const r=e.results[i];
-        if(r.isFinal) asrFinalBuf+=r[0].transcript;
+        if(r.isFinal){ asrFinalBuf+=r[0].transcript; fin+=r[0].transcript; }
         else interim+=r[0].transcript;
       }
+      const heard=fin||interim;
+      if(heard) lastAsrText=heard;
+      renderAsrTestInfo();
+      recoverASR();   /* 任何一次识别结果：恢复智能跟读并清零计数 */
       if(asrFinalBuf.length>8000){
         const cut=asrFinalBuf.length-4000;
         asrFinalBuf=asrFinalBuf.slice(cut);
@@ -1080,21 +1132,28 @@ function startASR(){
       matchASR(asrFinalBuf.slice(asrBase)+interim);
     };
     recog.onerror=e=>{
-      if(e.error==="network"||e.error==="service-not-allowed"||e.error==="not-allowed"){
-        asrErrStreak++;
-        if(asrErrStreak>=3&&!asrDisabled){
-          asrDisabled=true;
-          stopASR();
-          updateModeLabel();
-          if(inRun) toast("语音识别不可用，已切换停顿跳句");
-        }
+      const err=(e&&e.error)||"unknown";
+      lastAsrError=err;
+      renderAsrTestInfo();
+      /* 语言兜底：zh-CN → cmn-Hans-CN → zh，onend 里换语言立刻重启 */
+      if(err==="language-not-supported"&&asrLangIdx<ASR_LANGS.length-1){
+        asrLangIdx++;
+        asrLangRestart=true;
+        return;
+      }
+      if(err==="no-speech"||err==="aborted") return;   /* 不计入失败计数 */
+      asrErrStreak++;
+      if(asrErrStreak>=3){
+        if(!asrDegraded) degradeASR();      /* 连续 3 次才降级，不再一次降到底 */
+        else scheduleAsrRetry();            /* 重试中又失败：排下一次重试 */
       }
     };
     recog.onend=()=>{
       recogRunning=false;
-      if(inRun&&!finished&&prefs.mode==="smart"&&!asrDisabled){
-        setTimeout(()=>{ if(inRun&&prefs.mode==="smart"&&!asrDisabled) startASR(); },250);
-      }
+      if(!inRun||finished||prefs.mode!=="smart") return;
+      if(asrLangRestart){ asrLangRestart=false; startASR(asrDegraded); return; }
+      if(asrDegraded){ scheduleAsrRetry(); return; }
+      setTimeout(()=>{ if(inRun&&prefs.mode==="smart"&&!asrDegraded) startASR(); },250);
     };
     recog.start(); recogRunning=true;
   }catch(e){ /* 识别不可用时静默靠 VAD */ }
@@ -1102,6 +1161,14 @@ function startASR(){
 function stopASR(){
   if(recog){ try{ recog.onend=null; recog.stop(); }catch(e){} recog=null; }
   recogRunning=false;
+}
+/* 设置面板「识别测试」信息（接口 / 最近错误 / 最近识别文本） */
+function renderAsrTestInfo(){
+  const el=$("asr-test-info"); if(!el) return;
+  el.innerHTML=
+    "接口："+(asrSupported()?"存在（SpeechRecognition 可用）":"不存在（两个接口都没有）")+"<br>"+
+    "最近错误："+esc(lastAsrError)+"<br>"+
+    "最近识别："+(lastAsrText?esc(lastAsrText):"（暂无）");
 }
 function matchASR(effText){
   const s=FLAT[cur];
@@ -1140,9 +1207,12 @@ function ensureEngines(){
   if(!inRun) return;
   if(prefs.mode==="smart"||prefs.mode==="vad"){
     if(!micStream&&!micFailed) startMic();
-    if(prefs.mode==="smart"&&!asrDisabled) startASR(); else stopASR();
+    if(prefs.mode==="smart"){
+      if(asrDegraded){ if(!asrGaveUp) scheduleAsrRetry(); }
+      else startASR();
+    }else stopASR();
   }else{
-    stopASR();
+    stopASR(); clearAsrRetry();
   }
   updateListenLabel();
 }
@@ -1221,7 +1291,7 @@ function finish(){
   if(finished) return;
   finished=true; inRun=false;
   const total=elapsedSec();
-  stopASR();
+  stopASR(); resetAsrHealth();
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   $("end-total").textContent=fmt(total);
   const d=Math.round(total-600);
@@ -1316,10 +1386,35 @@ $("btn-pause").addEventListener("click",()=>setPaused(!paused));
 $("btn-toc").addEventListener("click",()=>{ buildTOC(); openSheet("sheet-toc"); });
 $("btn-quick").addEventListener("click",()=>{ quickWasPaused=paused; setPaused(true); openSheet("sheet-quick"); });
 $("btn-hint-x").addEventListener("click",()=>{ $("rotate-hint").style.display="none"; });
-$("btn-settings").addEventListener("click",()=>openSheet("sheet-settings"));
+$("btn-settings").addEventListener("click",()=>{ renderAsrTestInfo(); openSheet("sheet-settings"); });
+/* 识别测试：独立的一次性识别实例，只报结果，不碰主识别与推进 */
+let testRecog=null;
+$("btn-asr-test").addEventListener("click",()=>{
+  renderAsrTestInfo();
+  if(!asrSupported()){ toast("这个浏览器没有语音识别接口"); return; }
+  if(testRecog){ try{ testRecog.stop(); }catch(e){} testRecog=null; }
+  try{
+    const tr=new SR();
+    testRecog=tr;
+    tr.lang=ASR_LANGS[asrLangIdx]; tr.continuous=false; tr.interimResults=true;
+    tr.onresult=e=>{
+      let txt="";
+      for(let i=0;i<e.results.length;i++) txt+=e.results[i][0].transcript;
+      if(txt) lastAsrText=txt;
+      renderAsrTestInfo();
+    };
+    tr.onerror=e=>{
+      lastAsrError=(e&&e.error)||"unknown";
+      renderAsrTestInfo();
+    };
+    tr.onend=()=>{ if(testRecog===tr) testRecog=null; };
+    tr.start();
+    toast("开始测试：随便说一句话");
+  }catch(err){ toast("测试识别启动失败"); }
+});
 $("sheet-mask").addEventListener("click",closeSheets);
 $("btn-quit").addEventListener("click",()=>{
-  closeSheets(); inRun=false; stopASR();
+  closeSheets(); inRun=false; stopASR(); resetAsrHealth();
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   showView("view-start");
 });
@@ -1365,6 +1460,7 @@ document.addEventListener("keydown",e=>{
 renderChecklist($("pre-list"),PRE);
 renderModes();
 renderSens();
+renderAsrTestInfo();
 syncSettings();
 applyOrient();
 updateModeLabel();
