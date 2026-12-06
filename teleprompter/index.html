@@ -341,12 +341,12 @@
     #view-run .s-next{ font-size:22px; }
     #view-run .s-cur{ font-size:clamp(30px,7vh,64px); line-height:1.35; }
     #view-run .s-prev:empty, #view-run .s-next:empty{ display:none; min-height:0; }
-    #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; padding:8px 12px calc(8px + env(safe-area-inset-bottom)); }
-    #view-run .controls .btn{ min-height:44px; }
-    #view-run .controls #btn-prev, #view-run .controls #btn-next{ flex:1.2; }
-    #view-run .controls #btn-pause{ flex:1.5; }
-    #view-run .controls #btn-toc, #view-run .controls #btn-quick, #view-run .controls #btn-end, #view-run .controls #btn-settings{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
-    #view-run .controls #btn-end{ display:inline-flex; }
+    #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; overflow:visible; padding:8px 12px calc(8px + env(safe-area-inset-bottom)); }
+    #view-run .controls .btn{ min-height:44px; min-width:0; }
+    #view-run .controls #btn-prev, #view-run .controls #btn-next{ flex:1.2 1 0; min-width:0; }
+    #view-run .controls #btn-pause{ flex:1.5 1 0; min-width:0; }
+    #view-run .controls #btn-toc, #view-run .controls #btn-quick, #view-run .controls #btn-end, #view-run .controls #btn-settings{ flex:0 0 auto; display:inline-flex; font-size:13px; padding:10px 8px; white-space:nowrap; }
+    #view-run .controls #btn-settings{ min-width:52px; }
     #view-run .controls #btn-redo{ display:none; }
   }
 
@@ -395,17 +395,24 @@
   body.rot-cw #view-run .s-cur, body.rot-ccw #view-run .s-cur{ font-size:clamp(30px,7vw,64px); line-height:1.35; }
   body.rot-cw #view-run .s-prev:empty, body.rot-cw #view-run .s-next:empty,
   body.rot-ccw #view-run .s-prev:empty, body.rot-ccw #view-run .s-next:empty{ display:none; min-height:0; }
-  body.rot-cw #view-run .controls, body.rot-ccw #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; padding:8px 12px; }
-  body.rot-cw #view-run .controls .btn, body.rot-ccw #view-run .controls .btn{ min-height:44px; }
+  body.rot-cw #view-run .controls, body.rot-ccw #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; overflow:visible; padding:8px 12px; }
+  body.rot-cw #view-run .controls .btn, body.rot-ccw #view-run .controls .btn{ min-height:44px; min-width:0; }
   body.rot-cw #view-run .controls #btn-prev, body.rot-ccw #view-run .controls #btn-prev,
-  body.rot-cw #view-run .controls #btn-next, body.rot-ccw #view-run .controls #btn-next{ flex:1.2; }
-  body.rot-cw #view-run .controls #btn-pause, body.rot-ccw #view-run .controls #btn-pause{ flex:1.5; }
+  body.rot-cw #view-run .controls #btn-next, body.rot-ccw #view-run .controls #btn-next{ flex:1.2 1 0; min-width:0; }
+  body.rot-cw #view-run .controls #btn-pause, body.rot-ccw #view-run .controls #btn-pause{ flex:1.5 1 0; min-width:0; }
   body.rot-cw #view-run .controls #btn-toc, body.rot-ccw #view-run .controls #btn-toc,
   body.rot-cw #view-run .controls #btn-quick, body.rot-ccw #view-run .controls #btn-quick,
   body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end,
-  body.rot-cw #view-run .controls #btn-settings, body.rot-ccw #view-run .controls #btn-settings{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
-  body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end{ display:inline-flex; }
+  body.rot-cw #view-run .controls #btn-settings, body.rot-ccw #view-run .controls #btn-settings{ flex:0 0 auto; display:inline-flex; font-size:13px; padding:10px 8px; white-space:nowrap; }
+  body.rot-cw #view-run .controls #btn-settings, body.rot-ccw #view-run .controls #btn-settings{ min-width:52px; }
   body.rot-cw #view-run .controls #btn-redo, body.rot-ccw #view-run .controls #btn-redo{ display:none; }
+
+  /* ---------- 设置按钮保底：宽屏下同样不许被压缩 / 裁掉 ---------- */
+  @media (min-width:760px){
+    #view-run .controls{ overflow:visible; }
+    #view-run .controls .btn{ min-width:0; }
+    #view-run .controls #btn-settings{ display:inline-flex; flex:0 0 auto; min-width:52px; white-space:nowrap; }
+  }
 </style>
 </head>
 <body>
