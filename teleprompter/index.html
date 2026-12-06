@@ -1,0 +1,1282 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>讲解提词器</title>
+<style>
+  :root{
+    --bg:#0a0d12;
+    --panel:#12161f;
+    --panel2:#171c28;
+    --line:#232a3a;
+    --text:#f4f6fa;
+    --dim:#8b94a7;
+    --faint:#5b6376;
+    --amber:#ffb454;
+    --accent:#ffd166;
+    --green:#4ade80;
+    --red:#f87171;
+  }
+  *{ box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html,body{ height:100%; }
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans SC",sans-serif;
+    overscroll-behavior:none; touch-action:manipulation;
+    -webkit-text-size-adjust:100%;
+  }
+  button{ font-family:inherit; cursor:pointer; }
+  .mono{ font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-variant-numeric:tabular-nums; }
+
+  /* ---------- 通用 ---------- */
+  .view{ display:none; min-height:100dvh; }
+  .view.on{ display:flex; flex-direction:column; }
+  .btn{
+    min-height:44px; padding:10px 18px; border-radius:12px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--text); font-size:16px; line-height:1.2;
+    display:inline-flex; align-items:center; justify-content:center; gap:8px;
+  }
+  .btn:active{ filter:brightness(1.25); }
+  .btn.primary{ background:var(--accent); border-color:var(--accent); color:#191204; font-weight:700; }
+  .btn.ghost{ background:transparent; }
+  .btn.small{ min-height:40px; padding:8px 14px; font-size:14px; border-radius:10px; }
+
+  /* ---------- 横放提示 ---------- */
+  .rotate-hint{
+    display:flex; align-items:center; gap:10px; margin-bottom:16px;
+    background:var(--panel); border:1px solid var(--line); border-radius:12px;
+    padding:10px 12px 10px 14px; font-size:14px; color:var(--dim);
+  }
+  .rotate-hint span{ flex:1; }
+  .rotate-hint button{
+    flex:none; width:36px; height:36px; border-radius:9px; border:1px solid var(--line);
+    background:var(--panel2); color:var(--dim); font-size:18px; line-height:1;
+  }
+  @media (orientation:landscape){ .rotate-hint{ display:none; } }
+
+  /* ---------- 速查面板 ---------- */
+  .q-note{
+    background:var(--panel2); border:1px solid var(--line); border-radius:10px;
+    padding:10px 12px; font-size:13.5px; line-height:1.6; color:var(--dim);
+  }
+  .q-sec{ font-size:13px; color:var(--accent); font-weight:700; margin:16px 0 4px; }
+  .q-row{
+    font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+    font-size:13.5px; line-height:1.55; padding:7px 0; border-bottom:1px solid var(--line);
+    overflow-wrap:anywhere; color:var(--text);
+  }
+  .q-row:last-child{ border-bottom:none; }
+  .q-row b{ color:var(--accent); margin-right:9px; font-weight:700; }
+
+  /* ---------- 开始屏 ---------- */
+  #view-start{ overflow-y:auto; }
+  .start-wrap{ width:100%; max-width:640px; margin:0 auto; padding:28px 20px 40px; }
+  .start-title{ font-size:26px; font-weight:800; line-height:1.3; margin:6px 0 6px; letter-spacing:.5px; }
+  .start-sub{ color:var(--dim); font-size:14px; line-height:1.6; margin:0 0 18px; }
+  .chips{ display:flex; flex-wrap:wrap; gap:8px; margin-bottom:22px; }
+  .chip{ border:1px solid var(--line); background:var(--panel); border-radius:999px; padding:7px 12px; font-size:13px; color:var(--dim); }
+  .chip b{ color:var(--accent); font-weight:700; }
+  .sec-title{ font-size:15px; font-weight:700; margin:22px 0 10px; color:var(--text); }
+  .sec-title .hint{ color:var(--faint); font-weight:400; font-size:12px; margin-left:6px; }
+  .check-list{ background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:6px 14px; }
+  .check-list label{
+    display:flex; gap:10px; align-items:flex-start; padding:11px 0; min-height:44px;
+    border-bottom:1px solid var(--line); font-size:14px; line-height:1.55; color:var(--text); cursor:pointer;
+  }
+  .check-list label:last-child{ border-bottom:none; }
+  .check-list input[type="checkbox"]{ width:20px; height:20px; margin-top:1px; flex:none; accent-color:var(--accent); }
+  .check-list label.done span{ color:var(--faint); text-decoration:line-through; }
+
+  .mode-list{ display:flex; flex-direction:column; gap:8px; }
+  .mode-opt{
+    display:flex; gap:12px; align-items:flex-start; text-align:left; width:100%;
+    background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:13px 14px; color:var(--text);
+    min-height:56px;
+  }
+  .mode-opt .dot{ width:18px; height:18px; border-radius:50%; border:2px solid var(--faint); flex:none; margin-top:2px; position:relative; }
+  .mode-opt.sel{ border-color:var(--accent); }
+  .mode-opt.sel .dot{ border-color:var(--accent); }
+  .mode-opt.sel .dot::after{ content:""; position:absolute; inset:3px; border-radius:50%; background:var(--accent); }
+  .mode-opt .m-name{ font-size:15px; font-weight:700; }
+  .mode-opt .m-desc{ font-size:13px; color:var(--dim); line-height:1.5; margin-top:2px; }
+
+  .mic-row{ display:flex; align-items:center; gap:12px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px 14px; }
+  .vol-track{ flex:1; height:10px; border-radius:5px; background:#0d1017; border:1px solid var(--line); overflow:hidden; }
+  .vol-fill{ height:100%; width:0%; background:var(--accent); border-radius:5px; transition:width .06s linear; }
+  .mic-state{ font-size:12px; color:var(--dim); margin-top:8px; min-height:16px; }
+
+  .slider-row{ display:flex; align-items:center; gap:14px; background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px 14px; }
+  .slider-row output{ min-width:52px; text-align:right; font-size:14px; color:var(--accent); }
+  input[type="range"]{ flex:1; accent-color:var(--accent); height:36px; }
+  .start-cta{ width:100%; margin-top:26px; min-height:56px; font-size:18px; border-radius:14px; }
+
+  /* ---------- 运行屏 ---------- */
+  #view-run{ height:100dvh; overflow:hidden; }
+  .topbar{
+    flex:none; display:flex; align-items:center; gap:10px; padding:10px 14px calc(8px);
+    border-bottom:1px solid var(--line); background:var(--panel);
+    padding-top:calc(10px + env(safe-area-inset-top));
+  }
+  .topbar .where{ flex:1; min-width:0; }
+  .topbar .where .pname{ font-size:14px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .topbar .where .ptime{ font-size:12px; color:var(--dim); margin-top:1px; }
+  .topbar .clock{ font-size:20px; font-weight:700; }
+  .badge{ flex:none; font-size:12px; font-weight:700; padding:5px 10px; border-radius:999px; border:1px solid var(--line); color:var(--dim); white-space:nowrap; }
+  .badge.good{ color:var(--green); border-color:rgba(74,222,128,.45); }
+  .badge.fast{ color:#0c1410; background:var(--green); border-color:var(--green); }
+  .badge.slow{ color:#1c1206; background:var(--amber); border-color:var(--amber); }
+  .topbar2{
+    flex:none; display:flex; align-items:center; gap:10px; padding:6px 14px;
+    border-bottom:1px solid var(--line); background:var(--panel); font-size:12px; color:var(--dim);
+  }
+  .topbar2 .vol-track{ max-width:110px; height:7px; }
+  .topbar2 .listening{ color:var(--green); font-weight:700; }
+  .topbar2 .listening.off{ color:var(--faint); font-weight:400; }
+
+  .actbar{
+    flex:none; padding:12px 16px; background:rgba(255,180,84,.07);
+    border-bottom:1px solid rgba(255,180,84,.25);
+    color:var(--amber); font-size:clamp(18px,5vw,23px); line-height:1.55;
+    transition:background .15s;
+  }
+  .actbar .act-label{ font-weight:800; }
+  .actbar.flash{ background:rgba(255,180,84,.28); }
+  .act-next{ margin-top:7px; font-size:.8em; line-height:1.5; opacity:.7; }
+  .act-next:empty{ display:none; }
+
+  .stage{
+    flex:1; display:flex; flex-direction:column; justify-content:center; gap:18px;
+    padding:18px 22px; min-height:0; user-select:none; -webkit-user-select:none;
+  }
+  .stage.mirrored{ transform:scaleX(-1); }
+  .s-prev,.s-next{ color:var(--faint); line-height:1.5; min-height:1.5em; }
+  .s-prev{ font-size:calc(var(--fs) * .52); }
+  .s-next{ font-size:calc(var(--fs) * .52); }
+  .s-cur{
+    font-size:var(--fs); font-weight:700; line-height:1.45; color:var(--text);
+    min-height:1.45em; overflow-wrap:anywhere;
+  }
+  .s-cur .hl{ color:var(--accent); }
+  .s-progress{ height:3px; background:var(--line); border-radius:2px; overflow:hidden; }
+  .s-progress i{ display:block; height:100%; width:0%; background:var(--accent); border-radius:2px; }
+
+  .segbar{
+    flex:none; position:relative; display:flex; height:12px; margin:0 14px;
+    border-radius:6px; overflow:visible; background:var(--panel2); border:1px solid var(--line);
+  }
+  .segbar .seg{ position:relative; height:100%; border-right:1px solid var(--bg); overflow:hidden; }
+  .segbar .seg:last-child{ border-right:none; }
+  .segbar .seg i{ position:absolute; inset:0; width:0%; background:var(--accent); opacity:.85; display:block; }
+  .segbar .seg:first-child{ border-radius:6px 0 0 6px; }
+  .segbar .seg:last-child{ border-radius:0 6px 6px 0; }
+  .segbar .tick{ position:absolute; top:-4px; width:2px; height:18px; background:var(--dim); border-radius:1px; z-index:2; }
+  .segbar .tick em{
+    position:absolute; top:-17px; left:50%; transform:translateX(-50%);
+    font-style:normal; font-size:10px; color:var(--faint); white-space:nowrap;
+  }
+  .seg-labels{ flex:none; display:flex; margin:20px 14px 0; font-size:11px; color:var(--faint); }
+  .seg-labels span{ white-space:nowrap; overflow:hidden; }
+
+  .controls{
+    flex:none; display:flex; gap:8px; padding:12px 12px calc(12px + env(safe-area-inset-bottom));
+  }
+  .controls .btn{ flex:1; padding:10px 4px; font-size:15px; }
+  .controls .btn.main{ flex:1.25; background:var(--accent); border-color:var(--accent); color:#191204; font-weight:700; }
+
+  /* ---------- 抽屉 / 设置 ---------- */
+  .sheet-mask{
+    position:fixed; inset:0; background:rgba(0,0,0,.62); z-index:40; display:none;
+  }
+  .sheet-mask.on{ display:block; }
+  .sheet{
+    position:fixed; left:0; right:0; bottom:0; z-index:41; display:none;
+    background:var(--panel); border-top:1px solid var(--line); border-radius:18px 18px 0 0;
+    max-height:82dvh; overflow-y:auto; padding:16px 18px calc(20px + env(safe-area-inset-bottom));
+  }
+  .sheet.on{ display:block; }
+  .sheet h3{ margin:2px 0 12px; font-size:17px; }
+  .toc-part{ margin:16px 0 6px; font-size:13px; color:var(--accent); font-weight:700; }
+  .toc-item{
+    display:flex; gap:10px; width:100%; text-align:left; background:transparent; border:none;
+    border-bottom:1px solid var(--line); color:var(--text); padding:12px 2px; min-height:48px;
+    font-size:14px; align-items:baseline;
+  }
+  .toc-item .tt{ color:var(--dim); flex:none; font-size:12px; }
+  .toc-item.cur{ color:var(--accent); font-weight:700; }
+  .toc-item.cur .tt{ color:var(--accent); }
+  .set-row{ padding:12px 0; border-bottom:1px solid var(--line); }
+  .set-row:last-child{ border-bottom:none; }
+  .set-row .lab{ font-size:14px; font-weight:700; margin-bottom:8px; }
+  .set-row .rowflex{ display:flex; align-items:center; gap:12px; }
+  .switch{ position:relative; width:52px; height:32px; flex:none; display:inline-block; }
+  .switch input{
+    -webkit-appearance:none; appearance:none;
+    position:absolute; inset:0; margin:0; cursor:pointer; display:block;
+    background:var(--panel2); border:1px solid var(--line); border-radius:999px;
+    transition:background .15s, border-color .15s;
+  }
+  .switch input::after{ content:""; position:absolute; top:3px; left:3px; width:24px; height:24px; border-radius:50%; background:var(--dim); transition:left .15s, background .15s; }
+  .switch input:checked{ background:rgba(255,209,102,.25); border-color:var(--accent); }
+  .switch input:checked::after{ left:23px; background:var(--accent); }
+  .switch input:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+  .switch i{ display:none; }
+  .seg-ctl{ display:flex; gap:6px; flex-wrap:wrap; }
+  .seg-ctl .btn{ flex:1; min-width:70px; }
+  .seg-ctl .btn.sel{ border-color:var(--accent); color:var(--accent); font-weight:700; }
+
+  /* ---------- 倒计时 / 结束 ---------- */
+  #countdown{
+    position:fixed; inset:0; z-index:60; display:none; align-items:center; justify-content:center;
+    background:var(--bg);
+  }
+  #countdown.on{ display:flex; }
+  #countdown .num{ font-size:120px; font-weight:800; color:var(--accent); animation:pop .65s ease both; }
+  @keyframes pop{ 0%{ transform:scale(1.5); opacity:0; } 30%{ opacity:1; } 100%{ transform:scale(1); opacity:1; } }
+
+  #view-end{ overflow-y:auto; }
+  .end-wrap{ width:100%; max-width:640px; margin:0 auto; padding:30px 20px 40px; }
+  .end-total{ font-size:22px; font-weight:800; margin:4px 0 4px; }
+  .end-total .mono{ color:var(--accent); }
+  .part-table{ background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:4px 14px; margin-top:14px; }
+  .part-table .prow{ display:flex; justify-content:space-between; gap:12px; padding:12px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .part-table .prow:last-child{ border-bottom:none; }
+  .part-table .prow .pv{ color:var(--dim); text-align:right; }
+  .part-table .prow .pv b{ color:var(--text); }
+  .end-btns{ display:flex; gap:10px; margin-top:24px; }
+  .end-btns .btn{ flex:1; min-height:52px; font-size:16px; }
+
+  #toast{
+    position:fixed; left:50%; bottom:calc(24px + env(safe-area-inset-bottom)); transform:translateX(-50%) translateY(20px);
+    background:#1d2434; color:var(--text); border:1px solid var(--line); border-radius:12px;
+    padding:11px 16px; font-size:14px; z-index:80; opacity:0; pointer-events:none; transition:opacity .25s, transform .25s;
+    max-width:88vw; text-align:center; line-height:1.5;
+  }
+  #toast.on{ opacity:1; transform:translateX(-50%) translateY(0); }
+
+  @media (min-width:760px){
+    .stage{ padding:24px 8vw; }
+    .controls{ max-width:760px; width:100%; margin:0 auto; }
+    .segbar,.seg-labels{ max-width:760px; width:calc(100% - 28px); margin-left:auto; margin-right:auto; }
+    .seg-labels{ margin-top:20px; }
+  }
+
+  /* ---------- 横屏双栏（纯 CSS，不动竖屏单栏） ---------- */
+  @media (orientation:landscape){
+    #view-run.on{
+      display:grid;
+      grid-template-columns:36% 64%;
+      grid-template-rows:auto auto 1fr auto auto auto;
+      grid-template-areas:
+        "top stage"
+        "top2 stage"
+        "act stage"
+        "seg stage"
+        "seglab stage"
+        "ctl stage";
+    }
+    #view-run .topbar{ grid-area:top; flex-wrap:wrap; }
+    #view-run .topbar2{ grid-area:top2; }
+    #view-run .actbar{ grid-area:act; font-size:clamp(20px,4.4vh,28px); }
+    #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; }
+    #view-run .segbar{ grid-area:seg; margin:22px 14px 0; width:auto; max-width:none; }
+    #view-run .seg-labels{ grid-area:seglab; margin:20px 14px 0; width:auto; max-width:none; }
+    #view-run .controls{ grid-area:ctl; flex-wrap:wrap; margin:0; width:auto; max-width:none; }
+    #view-run .controls .btn{ flex:1 1 30%; }
+  }
+
+  /* ---------- CSS 旋转横版（应用锁竖屏、媒体查询触发不了时用） ---------- */
+  body.rot-cw #app, body.rot-ccw #app{
+    position:fixed; left:0; top:0; width:100vh; height:100vw;
+    transform-origin:0 0; overflow:hidden; background:var(--bg);
+  }
+  body.rot-cw #app{ left:100vw; transform:rotate(90deg); }
+  body.rot-ccw #app{ top:100vh; transform:rotate(-90deg); }
+  body.rot-cw #app .view, body.rot-ccw #app .view{ height:100%; min-height:0; }
+  body.rot-cw .sheet, body.rot-ccw .sheet{ max-height:94%; }
+  body.rot-cw #view-run.on, body.rot-ccw #view-run.on{
+    display:grid;
+    grid-template-columns:36% 64%;
+    grid-template-rows:auto auto 1fr auto auto auto;
+    grid-template-areas:
+      "top stage"
+      "top2 stage"
+      "act stage"
+      "seg stage"
+      "seglab stage"
+      "ctl stage";
+  }
+  body.rot-cw #view-run .topbar, body.rot-ccw #view-run .topbar{ grid-area:top; flex-wrap:wrap; }
+  body.rot-cw #view-run .topbar2, body.rot-ccw #view-run .topbar2{ grid-area:top2; }
+  body.rot-cw #view-run .actbar, body.rot-ccw #view-run .actbar{ grid-area:act; font-size:clamp(20px,4.4vh,28px); }
+  body.rot-cw #view-run .stage, body.rot-ccw #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; }
+  body.rot-cw #view-run .segbar, body.rot-ccw #view-run .segbar{ grid-area:seg; margin:22px 14px 0; width:auto; max-width:none; }
+  body.rot-cw #view-run .seg-labels, body.rot-ccw #view-run .seg-labels{ grid-area:seglab; margin:20px 14px 0; width:auto; max-width:none; }
+  body.rot-cw #view-run .controls, body.rot-ccw #view-run .controls{ grid-area:ctl; flex-wrap:wrap; margin:0; width:auto; max-width:none; }
+  body.rot-cw #view-run .controls .btn, body.rot-ccw #view-run .controls .btn{ flex:1 1 30%; }
+</style>
+</head>
+<body>
+<div id="app">
+
+<!-- ================= 开始屏 ================= -->
+<main class="view on" id="view-start">
+  <div class="start-wrap">
+    <div class="rotate-hint" id="rotate-hint"><span>应用锁了竖屏也没关系：打开下方「横版显示」，画面自己转成横版</span><button type="button" id="btn-hint-x" aria-label="关闭提示">×</button></div>
+    <h1 class="start-title">讲解提词器 · 棚室环境监测系统</h1>
+    <p class="start-sub">周霄越 / 2412100508 · 一人录制 · 总长 10:00。你说一句，它自己跳到下一句，不用手翻。</p>
+    <div class="chips">
+      <span class="chip"><b>3:00</b> 讲完演示</span>
+      <span class="chip"><b>5:00</b> 讲完技术点一</span>
+      <span class="chip"><b>7:00</b> 讲完技术点二</span>
+      <span class="chip"><b>9:00</b> 进入反思</span>
+    </div>
+
+    <div class="sec-title">录制前 60 秒<span class="hint">不勾也能开始</span></div>
+    <div class="check-list" id="pre-list"></div>
+
+    <div class="sec-title">推进模式</div>
+    <div class="mode-list" id="mode-list"></div>
+
+    <div class="sec-title">麦克风</div>
+    <div class="mic-row">
+      <button class="btn small" id="btn-mic-test" type="button">测试麦克风</button>
+      <div class="vol-track"><div class="vol-fill" id="vol-start"></div></div>
+    </div>
+    <div class="mic-state" id="mic-state">还没开启。智能跟读和停顿跳句需要麦克风。</div>
+
+    <div class="sec-title">字号</div>
+    <div class="slider-row">
+      <span style="font-size:14px;color:var(--dim)">当前句</span>
+      <input type="range" id="font-range" min="30" max="72" step="1" value="40" />
+      <output class="mono" id="font-out">40px</output>
+    </div>
+
+    <div class="sec-title">显示方向</div>
+    <div class="mic-row">
+      <label class="switch"><input type="checkbox" id="start-rot" /><i></i></label>
+      <span style="font-size:14px;line-height:1.5">横版显示<span style="color:var(--dim)">（顺时针旋转，手机竖着拿也能横着看）</span></span>
+    </div>
+
+    <button class="btn primary start-cta" id="btn-start" type="button">开始彩排</button>
+  </div>
+</main>
+
+<!-- ================= 运行屏 ================= -->
+<main class="view" id="view-run">
+  <div class="topbar">
+    <div class="where">
+      <div class="pname" id="tb-part">第一段 · 系统演示</div>
+      <div class="ptime mono" id="tb-range">0:00–0:12</div>
+    </div>
+    <div class="clock mono" id="tb-clock">0:00</div>
+    <div class="badge good" id="tb-badge">节奏正好</div>
+  </div>
+  <div class="topbar2">
+    <span id="tb-mode">智能跟读</span>
+    <span class="listening off" id="tb-listen">未聆听</span>
+    <div class="vol-track"><div class="vol-fill" id="vol-run"></div></div>
+    <span class="mono" id="tb-count" style="margin-left:auto">1 / 1</span>
+  </div>
+
+  <div class="actbar" id="actbar"><span class="act-label">操作：</span><span id="act-text"></span><div class="act-next" id="act-next"></div></div>
+
+  <div class="stage" id="stage">
+    <div class="s-prev" id="s-prev"></div>
+    <div class="s-cur" id="s-cur"></div>
+    <div class="s-progress"><i id="s-prog"></i></div>
+    <div class="s-next" id="s-next"></div>
+  </div>
+
+  <div class="segbar" id="segbar"></div>
+  <div class="seg-labels" id="seg-labels"></div>
+
+  <div class="controls" id="controls">
+    <button class="btn" id="btn-prev" type="button">上一句</button>
+    <button class="btn main" id="btn-pause" type="button">暂停</button>
+    <button class="btn" id="btn-next" type="button">下一句</button>
+    <button class="btn" id="btn-redo" type="button">本块重来</button>
+    <button class="btn" id="btn-toc" type="button">目录</button>
+    <button class="btn" id="btn-quick" type="button">速查</button>
+    <button class="btn" id="btn-settings" type="button">设置</button>
+  </div>
+</main>
+
+<!-- ================= 结束屏 ================= -->
+<main class="view" id="view-end">
+  <div class="end-wrap">
+    <h1 class="end-total">讲完了 · 总用时 <span class="mono" id="end-total">0:00</span> <span style="color:var(--dim);font-size:15px;font-weight:400">/ 计划 10:00</span></h1>
+    <p class="start-sub" id="end-diff"></p>
+    <div class="sec-title">四段用时 · 实际 / 计划</div>
+    <div class="part-table" id="end-parts"></div>
+    <div class="sec-title">录完立刻做三件事</div>
+    <div class="check-list" id="post-list"></div>
+    <div class="end-btns">
+      <button class="btn primary" id="btn-again" type="button">再来一遍</button>
+      <button class="btn" id="btn-home" type="button">回到开始</button>
+    </div>
+  </div>
+</main>
+
+<!-- 目录抽屉 -->
+<div class="sheet-mask" id="sheet-mask"></div>
+<div class="sheet" id="sheet-toc">
+  <h3>目录 · 点任意一块跳过去</h3>
+  <div id="toc-body"></div>
+</div>
+
+<!-- 设置 -->
+<div class="sheet" id="sheet-settings">
+  <h3>设置</h3>
+  <div class="set-row">
+    <div class="lab">当前句字号</div>
+    <div class="rowflex">
+      <input type="range" id="set-font" min="30" max="72" step="1" value="40" />
+      <output class="mono" id="set-font-out" style="color:var(--accent);min-width:48px;text-align:right">40px</output>
+    </div>
+  </div>
+  <div class="set-row">
+    <div class="lab">推进模式</div>
+    <div class="seg-ctl" id="set-modes"></div>
+  </div>
+  <div class="set-row">
+    <div class="lab">识别灵敏度</div>
+    <div class="seg-ctl" id="set-sens"></div>
+    <div style="font-size:12px;color:var(--dim);margin-top:8px;line-height:1.5">保守最准，偶尔需点一下；灵敏跳得快，但更容易误跳。</div>
+  </div>
+  <div class="set-row">
+    <div class="lab">自动滚动语速</div>
+    <div class="rowflex">
+      <input type="range" id="set-speed" min="0.75" max="1.35" step="0.05" value="1" />
+      <output class="mono" id="set-speed-out" style="color:var(--accent);min-width:48px;text-align:right">1.00×</output>
+    </div>
+  </div>
+  <div class="set-row">
+    <div class="lab">显示方向</div>
+    <div class="seg-ctl" id="set-orient"></div>
+    <div style="font-size:12px;color:var(--dim);margin-top:8px;line-height:1.5">应用把屏幕锁在竖屏时，用横版（顺时针 / 逆时针）让画面自己转过来。</div>
+  </div>
+  <div class="set-row">
+    <div class="lab">镜像（提词玻璃）</div>
+    <div class="rowflex">
+      <label class="switch"><input type="checkbox" id="set-mirror" /><i></i></label>
+      <span style="font-size:13px;color:var(--dim)">主区文字水平翻转</span>
+    </div>
+  </div>
+  <div class="set-row">
+    <button class="btn" id="btn-quit" type="button" style="width:100%">结束本次彩排</button>
+  </div>
+</div>
+
+<!-- 代码位置速查 -->
+<div class="sheet" id="sheet-quick">
+  <h3>代码位置速查</h3>
+  <div class="q-note">IDEA 看不到行号时：右键代码左侧灰条 → 勾选 Show Line Numbers</div>
+  <div class="q-sec">InterceptorConfig.java · 17–19 行</div>
+  <div class="q-row"><b>17</b>addInterceptor(new LoginInterceptor())</div>
+  <div class="q-row"><b>18</b>addPathPatterns("/api/**")</div>
+  <div class="q-row"><b>19</b>excludePathPatterns("/api/login")</div>
+  <div class="q-sec">LoginInterceptor.java</div>
+  <div class="q-row"><b>15</b>preHandle 方法签名</div>
+  <div class="q-row"><b>20</b>getSession(false)</div>
+  <div class="q-row"><b>21</b>loggedIn 判断</div>
+  <div class="q-row"><b>24</b>return true</div>
+  <div class="q-row"><b>27</b>setStatus(401)</div>
+  <div class="q-row"><b>30</b>return false</div>
+  <div class="q-sec">SensorController.java · 写入</div>
+  <div class="q-row"><b>44</b>@PostMapping("/sensor/report")</div>
+  <div class="q-row"><b>45</b>report(@RequestBody SensorRequest req)</div>
+  <div class="q-row"><b>50</b>new Sensor()</div>
+  <div class="q-row"><b>55</b>setCreateTime(LocalDateTime.now())</div>
+  <div class="q-row"><b>56</b>save(s)</div>
+  <div class="q-sec">SensorController.java · 读取</div>
+  <div class="q-row"><b>63</b>@GetMapping("/dashboard")</div>
+  <div class="q-row"><b>69</b>Collections.reverse(asc)</div>
+  <div class="q-row"><b>95–98</b>data.put(current / times / temperatures / humidities)</div>
+  <div class="q-sec">SensorRepository.java</div>
+  <div class="q-row"><b>16</b>findTop20ByHouseIdOrderByCreateTimeDesc(String houseId)</div>
+</div>
+
+<div id="countdown"><div class="num" id="cd-num">3</div></div>
+<div id="toast"></div>
+
+</div><!-- /#app -->
+<script>
+"use strict";
+/* ================= 数据（原样嵌入） ================= */
+const PARTS=[
+{name:"第一段 · 系统演示",sub:"登录 → 录入 → 入库确认 → 大屏更新",t0:0,t1:180,blocks:[
+{t0:0,t1:12,act:"镜头正对自己，双手放桌上，不碰鼠标。浏览器停在登录页。",say:"老师好，我是周霄越，学号 2412100508。这是我本学期做的棚室环境监测系统，下面用十分钟做讲解。"},
+{t0:12,t1:26,act:"鼠标依次指：顶部标题 → 三个棚室按钮 → 右上角“录入数据”按钮。",say:"系统管三个棚室，GH-001 到 GH-003；监测温度和湿度两项指标；大屏每五秒自动刷新一次。这三个数字，后面都会和实际运行对上。"},
+{t0:26,t1:42,act:"点用户名框（已填 admin）→ 点密码框 → 输入 123456 → 点“登录”。",say:"先从登录开始。用户名 admin，密码 123456，点登录。"},
+{t0:42,t1:62,act:"登录后，鼠标指右上角“当前用户：admin”。",say:"进来了。这里说明一下登录是怎么生效的：服务端在内存里建了一个会话，通过响应头 Set-Cookie 把会话编号发给浏览器；之后每次请求浏览器自动带上它，服务端一看就知道是我。所以我不用在每个接口里都写一遍“有没有登录”。"},
+{t0:62,t1:80,act:"鼠标依次指：左边折线图 → 右边两个仪表盘 → 底部表格 → 右下角刷新倒计时。",say:"这是大屏。左边是最近二十条温湿度趋势，橙色温度、蓝色湿度，双 Y 轴；右边两个仪表盘是当前值；下面是最近五条原始记录；右下角这个数字是下一次刷新的倒计时。"},
+{t0:80,t1:92,act:"点右上角绿色的“＋ 录入数据”按钮。",say:"现在录入一条新数据。棚室 GH-001，温度 28.5，湿度 66。"},
+{t0:92,t1:112,act:"录入页：棚室下拉选 GH-001 → 温度框输入 28.5 → 湿度框输入 66 → 核对一遍三个值。",say:"棚室 GH-001，温度 28.5，湿度 66。三个值我都核过一遍。"},
+{t0:112,t1:125,act:"点“提交入库”。看到绿色提示后，把提示里的 ID 念出来（例：38）。",say:"提交。页面提示已入库，ID 是（念屏幕上的数字）。"},
+{t0:125,t1:142,act:"Alt+Tab 切到 MySQL Workbench → 在查询页按 Ctrl+Enter 执行。",say:"但我不能只信页面。切到 MySQL Workbench，执行这条查询——按 id 倒序取五条。"},
+{t0:142,t1:158,act:"鼠标指结果表第一行。",say:"第一行就是刚才那条：id 和页面提示的一致，棚室 GH-001，温度 28.5，湿度 66。"},
+{t0:158,t1:180,act:"Alt+Tab 回浏览器，等一次刷新 → 指“累计记录” → 指曲线最右端 → 指温度仪表盘。",say:"回到大屏。累计记录从 12 变成 13；曲线最右端多了一个点，跳到了 28.5；温度仪表盘也跟到 28.5。一条数据从录入、入库到可视化，链路是通的。"}]},
+{name:"第二段 · 核心技术",sub:"登录鉴权链路 / 数据持久化与一次查询",t0:180,t1:420,blocks:[
+{t0:180,t1:192,act:"不看屏幕，看镜头。",say:"下面讲两个我认为最关键的设计。第一个，登录鉴权。"},
+{t0:192,t1:212,act:"抬手示意一下浏览器地址栏里的 /api，不用点。",say:"问题是这样：系统有登录、录入、大屏取数三个接口。如果每个接口自己判断登录，代码重复不说，只要漏写一处，那个接口就等于裸奔。"},
+{t0:212,t1:235,act:"Alt+Tab 切 IDEA → 打开 InterceptorConfig.java → 指 17–19 行：17 行 addInterceptor，18 行 addPathPatterns(\"/api/**\")，19 行 excludePathPatterns(\"/api/login\")。",say:"所以我把判断从业务代码里拿出来，集中到一处。这个配置类里注册一个拦截器：拦截 /api 下面所有接口，只放行 /api/login。以后新增接口不用改业务代码，自动就受保护。"},
+{t0:235,t1:255,act:"打开 LoginInterceptor.java → 指 15 行 preHandle 方法签名 → 指 20 行 getSession(false) → 指 21 行 loggedIn 判断。",say:"拦截器只有一个方法 preHandle，请求进来先到这儿。先用 getSession(false) 拿会话——注意是不带参数这个，它只找已有会话，不会新建。"},
+{t0:255,t1:275,act:"指 27 行 setStatus(401) → 28 行 setContentType → 29 行写 JSON → 30 行 return false。",say:"会话是空的，就说明没登录：我设 401，写一段 JSON 告诉前端未登录，然后 return false。return false 的意思是请求到此为止，后面的 Controller 根本不执行。"},
+{t0:275,t1:290,act:"回看镜头。",say:"这里有个选择要讲清楚：为什么不用 return true 再在 Controller 里判断？因为那是把请求放进去再拦，漏写一个方法就漏了；return false 是在链路上直接掐断，不存在漏判。代价是响应体得自己写。"},
+{t0:290,t1:300,act:"看镜头，语速放慢。",say:"边界也要说清楚：会话存在单机内存里，服务器一重启就没了，多台机器部署也不共享。生产上要么做粘性会话，要么用 Redis。我这里为演示保持简单。"},
+{t0:300,t1:318,act:"Alt+Tab 回浏览器大屏 → 指曲线和两个仪表盘。",say:"第二个，数据持久化和大屏取数。大屏要两样东西：当前值，和最近二十条趋势。如果拆成两个接口，两次请求之间可能刚好插进来一条数据，当前值和曲线就对不上。所以我用一个接口，一次全返回。"},
+{t0:318,t1:338,act:"Alt+Tab 切 IDEA → 打开 SensorController.java → 指 44 行 @PostMapping(\"/sensor/report\") → 指 45 行 report(@RequestBody SensorRequest req)。",say:"写入路径：前端提交 JSON，Spring 用 RequestBody 注解把它转成对象，我只收三个字段——棚室编号、温度、湿度。"},
+{t0:338,t1:355,act:"继续在同一方法里：指 50 行 new Sensor() → 55 行 setCreateTime(LocalDateTime.now()) → 56 行 sensorRepository.save(s)。",say:"然后组装成实体。这里有个细节：采集时间由服务端生成，不收客户端传的，因为客户端时间不可信。最后 save，Hibernate 生成一条 insert。"},
+{t0:355,t1:375,act:"打开 SensorRepository.java → 指 16 行：findTop20ByHouseIdOrderByCreateTimeDesc(String houseId)。",say:"读取这边，方法名是按规则派生的：findTop20 加 ByHouseId 加 OrderByCreateTimeDesc，翻成人话就是按棚室查最近二十条、按时间倒序。"},
+{t0:375,t1:395,act:"回 SensorController.java → 指 63 行 @GetMapping(\"/dashboard\") → 69 行 Collections.reverse(asc) → 95–98 行四个 put（current、times、temperatures、humidities）。",say:"倒序是为了取最新的，但画图要从左到右，所以在服务里把列表反转成正序；然后一次返回当前值，加上三个平行数组——时间、温度、湿度，前端拿到直接喂给图表。"},
+{t0:395,t1:420,act:"看镜头，可用手指数三条。",say:"边界说三条：只取二十条，窗口之外的历史查不到；没有缓存，每次都打库；没有并发控制，每条独立插入没问题，但“同一秒只留一条”这种约束现在做不到。"}]},
+{name:"第三段 · AI 应用分析",sub:"两处出错 + 两个拒绝环节 + 一句话",t0:420,t1:540,blocks:[
+{t0:420,t1:430,act:"看镜头。",say:"第三部分，讲我怎么用 AI 的。说三件事：两次出错、两个我拒绝用它的环节、一句总结。"},
+{t0:430,t1:444,act:"按 Win+E 打开资源管理器 → 进「期末考核提交材料 → AI 问答记录」→ 双击“案例一-01-提问与根因”。",say:"这是我当时的提问记录，一共五张截图，我挑关键的说。"},
+{t0:444,t1:470,act:"全屏看图，鼠标指图上的提问部分和 AI 回答的第一段。",say:"第一件。大屏表格原来有一列“记录 ID”，显示的是 12、11、10。我拿它跟数据库查出来的 id 对了一下，对不上——库里最新那条是 37，表格第一行却是 12。问下来的原因是：接口只返回了时间、温度、湿度三个数组，没有返回主键，前端拿数组下标凑了 ID。这种错最麻烦，它不报错、看着还挺对。"},
+{t0:470,t1:485,act:"按 → 翻到第二张、第三张图，指“采纳”和“确认”两段。",say:"我最后把这一列删了。理由是三个棚室共用一个自增序列，37 接在 12 后面像跳号，容易被误会。但删有个前提：数据库那一步必须保留——删掉的是展示，不是证据。"},
+{t0:485,t1:510,act:"按 Esc 退出图片 → 回浏览器大屏 → 鼠标指湿度那条蓝线。",say:"第二件。湿度那条线原来几乎是平的，可我查数据，它一直在 62 到 70 之间变。原因是湿度轴被写死成 0 到 100，八个百分点的波动被压进一百格刻度，只剩百分之八的高度。这是图表把数据映射错了，不是数据错。改成自适应量程以后，起伏就出来了。"},
+{t0:510,t1:522,act:"指两条线的交叉位置，说明不要横向比较。",say:"顺带一个结论：双 Y 轴的两根线不能比高低、比斜率，量纲不同，比了没意义，所以我把两条线的面积填充也去掉了。"},
+{t0:522,t1:534,act:"看镜头，数手指。",say:"我拒绝用 AI 的环节有两个。一个是讲解和答辩本身，视频里每句话、被问到时答的执行顺序，必须我自己理解；另一个是生产配置，自动建表策略怎么设、密码怎么存，这个判断我拍板，出问题我负责。"},
+{t0:534,t1:540,act:"看镜头，语速放慢。",say:"一句话总结：AI 帮我省掉了查文档和写样板的时间，但省不掉“这行代码在我这份数据上到底对不对”。它给的下标当 ID、写死的量程，都是我自己拿数据去对，才发现错的。"}]},
+{name:"第四段 · 反思与改进",sub:"选题：数据一致性",t0:540,t1:600,blocks:[
+{t0:540,t1:550,act:"看镜头。",say:"最后，反思。四个方向里我选数据一致性。"},
+{t0:550,t1:576,act:"看镜头，讲清“只加不改不删”这一点。",say:"这个系统现在最大的缺陷，是表结构靠实体反推。我配的是自动更新模式，启动时 Hibernate 看实体，缺列就加列。问题在于它只加、不改、不删。要是我把字段名改一下，它不会改列名，而是新增一列；旧列的数据还在，但程序读的是新列——数据看着还在库里，实际上被静默丢了。"},
+{t0:576,t1:594,act:"看镜头，可数手指。",say:"如果重做一次，三步：第一，用 Flyway 把建表和改表写成版本脚本，进代码库；第二，把自动建表改成只校验，启动时只检查结构、不修改；第三，每次改表先跑迁移，再启动应用。"},
+{t0:594,t1:600,act:"看镜头，收尾。",say:"我的讲解到这里，谢谢老师。"}]}];
+const PRE=["屏幕分辨率 1920×1080；浏览器 F11 全屏；地址栏是 localhost:8080 登录页","MySQL Workbench 已连好，查询页里 SQL 已粘好但没执行","IDEA 已启动，Run 面板没有红字，知道红方块在哪","微信、QQ 已退出；手机静音；桌面只留浏览器、Workbench、IDEA、资源管理器","OBS 预览：桌面铺满，右下角摄像头是本人的脸，亮、清楚、不挡鼠标活动区","桌面「AI 问答记录」文件夹路径记住：期末考核提交材料 → AI 问答记录"];
+const POST=["关掉 OBS 的录制 → 去 D:\\OBS\\record 找到最新那个 mp4","完整看一遍：开头 30 秒、第 5 分钟、结尾 30 秒，确认画面不黑、声音不断、画中画没丢","没问题再复制到「期末考核提交材料」，改名成：Web 开发技术_2412100508_周霄越_讲解.mp4"];
+
+/* ================= 工具 ================= */
+const $=id=>document.getElementById(id);
+const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
+function fmt(sec){ sec=Math.max(0,Math.round(sec)); return Math.floor(sec/60)+":"+String(sec%60).padStart(2,"0"); }
+function esc(s){ return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+let toastTimer=null;
+function toast(msg,ms){
+  const t=$("toast"); t.textContent=msg; t.classList.add("on");
+  clearTimeout(toastTimer); toastTimer=setTimeout(()=>t.classList.remove("on"), ms||3200);
+}
+
+/* ================= 句子切分 ================= */
+function splitKeepDelims(str,delims){
+  const parts=[]; let cur="",i=0;
+  while(i<str.length){
+    let m=null;
+    for(const d of delims){ if(str.startsWith(d,i)){ m=d; break; } }
+    if(m){ cur+=m; parts.push(cur); cur=""; i+=m.length; }
+    else{ cur+=str[i]; i++; }
+  }
+  if(cur) parts.push(cur);
+  return parts;
+}
+function splitSay(say){
+  const prim=splitKeepDelims(say,["。","！","？","；"]);
+  const out=[];
+  for(const p of prim){
+    if(p.length<=30){ if(p) out.push(p); continue; }
+    const sec=splitKeepDelims(p,["，","、","：","——"]);
+    for(const q of sec){
+      if(q.length<=30){ if(q) out.push(q); }
+      else{
+        let rest=q;
+        while(rest.length>30){ out.push(rest.slice(0,30)); rest=rest.slice(30); }
+        if(rest) out.push(rest);
+      }
+    }
+  }
+  return out.filter(s=>s.length>0);
+}
+const HANZI=/[\u4e00-\u9fff]/;
+function hanziInfo(text){
+  const pos=[],chars=[];
+  for(let i=0;i<text.length;i++){ if(HANZI.test(text[i])){ pos.push(i); chars.push(text[i]); } }
+  return {pos:pos, target:chars.join(""), count:chars.length};
+}
+/* 拍平 */
+const FLAT=[];
+PARTS.forEach((part,pi)=>{
+  part.blocks.forEach((block,bi)=>{
+    const sents=splitSay(block.say);
+    sents.forEach((txt,si)=>{
+      const hz=hanziInfo(txt);
+      FLAT.push({
+        part:pi, block:bi, si:si, blockCount:sents.length, text:txt,
+        hzPos:hz.pos, target:hz.target, hzCount:hz.count,
+        planned: block.t0 + (si/sents.length)*(block.t1-block.t0)
+      });
+    });
+  });
+});
+const BLOCK_FIRST={};
+FLAT.forEach((s,i)=>{ const k=s.part+"-"+s.block; if(!(k in BLOCK_FIRST)) BLOCK_FIRST[k]=i; });
+const BLOCKSEQ=[], BLOCK_IDX={};
+FLAT.forEach(s=>{
+  const k=s.part+"-"+s.block;
+  if(!(k in BLOCK_IDX)){ BLOCK_IDX[k]=BLOCKSEQ.length; BLOCKSEQ.push({part:s.part,block:s.block}); }
+});
+
+/* ================= 偏好 ================= */
+const MODES=[
+  {id:"smart", name:"智能跟读", desc:"识别你说的话，念到哪跟到哪；识别不可用时靠停顿自动跳句。"},
+  {id:"vad",   name:"停顿跳句", desc:"不用语音识别，说完一句停一下，就自动跳到下一句。"},
+  {id:"auto",  name:"自动滚动", desc:"按设定语速自动往下走，完全不用管它。"},
+  {id:"manual",name:"手动",     desc:"点按或滑动翻页，节奏完全自己控制。"}
+];
+const modeName=id=>(MODES.find(m=>m.id===id)||MODES[0]).name;
+let prefs={ fontSize:40, mode:"smart", speed:1, mirror:false, sens:"safe", orient:"port" };
+let hadStoredPrefs=false;
+try{
+  const raw=localStorage.getItem("teleprompter-prefs-v1");
+  if(raw){ const p=JSON.parse(raw); if(p&&typeof p==="object"){ prefs=Object.assign(prefs,p); hadStoredPrefs=true; } }
+}catch(e){}
+if(!hadStoredPrefs&&window.matchMedia&&matchMedia("(orientation: landscape)").matches) prefs.fontSize=46;
+const SENS={
+  safe:{a:0.78,b:0.92,confirm:0.55,sil:800,vadSil:900,vadRatio:0.4},
+  std:{a:0.68,b:0.82,confirm:0.45,sil:650,vadSil:750,vadRatio:0.3},
+  fast:{a:0.58,b:0.72,confirm:0.35,sil:550,vadSil:600,vadRatio:0.25}
+};
+function sensParams(){ return SENS[prefs.sens]||SENS.safe; }
+function savePrefs(){ try{ localStorage.setItem("teleprompter-prefs-v1", JSON.stringify(prefs)); }catch(e){} }
+
+/* ================= 状态 ================= */
+let cur=0;
+let inRun=false, paused=false, finished=false;
+let elapsedBase=0, runStartPerf=0;           // 计时：base + (now-start)
+let sentenceShownAt=0;                        // 当前句开始显示的 perf 时刻
+let lockUntil=0;                              // 推进锁定期
+let partEntry=[null,null,null,null];          // 每段实际进入时刻（已用时秒）
+let wakeLock=null;
+
+function elapsedSec(){
+  if(!inRun) return elapsedBase;
+  if(paused) return elapsedBase;
+  return elapsedBase + (performance.now()-runStartPerf)/1000;
+}
+function setElapsed(sec){
+  elapsedBase=sec;
+  runStartPerf=performance.now();
+}
+
+/* ================= 开始屏 ================= */
+function renderChecklist(el,items){
+  el.innerHTML="";
+  items.forEach(txt=>{
+    const lab=document.createElement("label");
+    const cb=document.createElement("input"); cb.type="checkbox";
+    const sp=document.createElement("span"); sp.textContent=txt;
+    cb.addEventListener("change",()=>lab.classList.toggle("done",cb.checked));
+    lab.appendChild(cb); lab.appendChild(sp); el.appendChild(lab);
+  });
+}
+function renderModes(){
+  const list=$("mode-list"); list.innerHTML="";
+  MODES.forEach(m=>{
+    const b=document.createElement("button"); b.type="button";
+    b.className="mode-opt"+(prefs.mode===m.id?" sel":"");
+    b.innerHTML='<span class="dot"></span><span><span class="m-name">'+m.name+'</span><div class="m-desc">'+m.desc+'</div></span>';
+    b.addEventListener("click",()=>{ prefs.mode=m.id; savePrefs(); renderModes(); syncSettings(); updateModeLabel(); ensureEngines(); });
+    list.appendChild(b);
+  });
+  const sm=$("set-modes"); sm.innerHTML="";
+  MODES.forEach(m=>{
+    const b=document.createElement("button"); b.type="button";
+    b.className="btn small"+(prefs.mode===m.id?" sel":"");
+    b.textContent=m.name;
+    b.addEventListener("click",()=>{ prefs.mode=m.id; savePrefs(); renderModes(); syncSettings(); updateModeLabel(); ensureEngines(); });
+    sm.appendChild(b);
+  });
+}
+function applyFont(){
+  document.documentElement.style.setProperty("--fs", prefs.fontSize+"px");
+  $("font-range").value=prefs.fontSize; $("font-out").textContent=prefs.fontSize+"px";
+  $("set-font").value=prefs.fontSize; $("set-font-out").textContent=prefs.fontSize+"px";
+}
+function applyMirror(){ $("stage").classList.toggle("mirrored", !!prefs.mirror); $("set-mirror").checked=!!prefs.mirror; }
+function renderOrientCtl(){
+  const box=$("set-orient"); if(!box) return;
+  box.innerHTML="";
+  [["port","竖版"],["cw","横版（顺时针）"],["ccw","横版（逆时针）"]].forEach(pair=>{
+    const b=document.createElement("button"); b.type="button";
+    b.className="btn small"+(prefs.orient===pair[0]?" sel":"");
+    b.textContent=pair[1];
+    b.addEventListener("click",()=>{ prefs.orient=pair[0]; savePrefs(); applyOrient(); });
+    box.appendChild(b);
+  });
+}
+function applyOrient(){
+  document.body.classList.toggle("rot-cw", prefs.orient==="cw");
+  document.body.classList.toggle("rot-ccw", prefs.orient==="ccw");
+  const sw=$("start-rot"); if(sw) sw.checked=(prefs.orient==="cw");
+  renderOrientCtl();
+}
+function syncSettings(){
+  $("set-speed").value=prefs.speed;
+  $("set-speed-out").textContent=Number(prefs.speed).toFixed(2)+"×";
+  applyFont(); applyMirror();
+}
+function updateModeLabel(){
+  let label=modeName(prefs.mode);
+  if(prefs.mode==="smart"&&!asrAlive()) label="停顿跳句（识别不可用）";
+  $("tb-mode").textContent=label;
+}
+
+/* ================= 分段进度条 ================= */
+(function buildSegbar(){
+  const bar=$("segbar"), labels=$("seg-labels");
+  PARTS.forEach(p=>{
+    const w=(p.t1-p.t0)/600*100;
+    const seg=document.createElement("div"); seg.className="seg"; seg.style.width=w+"%";
+    seg.innerHTML="<i></i>"; bar.appendChild(seg);
+    const lab=document.createElement("span"); lab.style.width=w+"%"; lab.textContent=p.name.split(" · ")[0];
+    labels.appendChild(lab);
+  });
+  [180,300,420,540].forEach(t=>{
+    const tick=document.createElement("div"); tick.className="tick"; tick.style.left=(t/600*100)+"%";
+    tick.innerHTML="<em>"+fmt(t)+"</em>"; bar.appendChild(tick);
+  });
+})();
+function updateSegbar(){
+  const pos=FLAT[cur]?FLAT[cur].planned:600;
+  const segs=$("segbar").querySelectorAll(".seg i");
+  PARTS.forEach((p,i)=>{
+    const fill=clamp((pos-p.t0)/(p.t1-p.t0),0,1)*100;
+    if(segs[i]) segs[i].style.width=fill+"%";
+  });
+}
+
+/* ================= 运行屏渲染 ================= */
+let lastBlockKey="";
+function renderSentence(){
+  const s=FLAT[cur]; if(!s) return;
+  const part=PARTS[s.part], block=part.blocks[s.block];
+  $("tb-part").textContent=part.name;
+  $("tb-range").textContent=fmt(block.t0)+"–"+fmt(block.t1);
+  $("tb-count").textContent=(cur+1)+" / "+FLAT.length;
+  $("act-text").textContent=block.act;
+  const key=s.part+"-"+s.block;
+  if(key!==lastBlockKey){
+    lastBlockKey=key;
+    const ab=$("actbar"); ab.classList.add("flash");
+    setTimeout(()=>ab.classList.remove("flash"),450);
+  }
+  $("s-prev").textContent=cur>0?FLAT[cur-1].text:"";
+  $("s-next").textContent=cur<FLAT.length-1?FLAT[cur+1].text:"";
+  const nb=BLOCKSEQ[BLOCK_IDX[key]+1];
+  $("act-next").textContent=nb?("下一块："+PARTS[nb.part].blocks[nb.block].act):"";
+  renderCurrentHighlight(null);
+  updateSegbar();
+  if(partEntry[s.part]===null) partEntry[s.part]=elapsedSec();
+}
+function renderCurrentHighlight(hitSet){
+  const s=FLAT[cur]; if(!s) return;
+  const el=$("s-cur");
+  if(!hitSet||hitSet.size===0||s.hzPos.length===0){ el.textContent=s.text; return; }
+  const hlSet=new Set();
+  hitSet.forEach(ti=>{ if(ti<s.hzPos.length) hlSet.add(s.hzPos[ti]); });
+  let html="",open=false;
+  for(let i=0;i<s.text.length;i++){
+    const isHl=hlSet.has(i);
+    if(isHl&&!open){ html+='<span class="hl">'; open=true; }
+    if(!isHl&&open){ html+="</span>"; open=false; }
+    html+=esc(s.text[i]);
+  }
+  if(open) html+="</span>";
+  el.innerHTML=html;
+}
+
+/* ================= 推进 ================= */
+function resetSentenceClock(){
+  sentenceShownAt=performance.now();
+  lockUntil=performance.now()+500;
+  vadReset();
+  asrResetMatch();
+}
+function goTo(idx,keepElapsed){
+  if(idx>=FLAT.length){ finish(); return; }
+  cur=clamp(idx,0,FLAT.length-1);
+  renderSentence();
+  resetSentenceClock();
+}
+function next(){ if(finished) return; goTo(cur+1); }
+function prev(){ if(cur>0){ cur--; renderSentence(); resetSentenceClock(); } }
+function redoBlock(){
+  const s=FLAT[cur]; goTo(BLOCK_FIRST[s.part+"-"+s.block]);
+}
+function triggerAdvance(){
+  const now=performance.now();
+  if(!inRun||paused||finished) return;
+  if(now<lockUntil) return;
+  const s=FLAT[cur];
+  if(s&&now-sentenceShownAt<minShowMs(s)) return;
+  next();
+}
+
+/* ================= 计时与节奏 ================= */
+function updateClock(){
+  const el=elapsedSec();
+  $("tb-clock").textContent=fmt(el);
+  const s=FLAT[cur];
+  const badge=$("tb-badge");
+  if(s){
+    const diff=s.planned-el;
+    if(Math.abs(diff)<=5){ badge.textContent="节奏正好"; badge.className="badge good"; }
+    else if(diff>5){ badge.textContent="快 "+Math.round(diff)+" 秒"; badge.className="badge fast"; }
+    else{ badge.textContent="慢 "+Math.round(-diff)+" 秒"; badge.className="badge slow"; }
+  }
+  /* 细进度线 */
+  const now=performance.now();
+  let p=0;
+  if(s){
+    if(prefs.mode==="auto"){ p=clamp((now-sentenceShownAt)/(autoDurationMs(s)*1000),0,1); }
+    else if(prefs.mode==="manual"){ p=(s.si+1)/s.blockCount; }
+    else{
+      const dwellP=clamp((now-sentenceShownAt)/minShowMs(s),0,1);
+      p=Math.max(dwellP*.35, asrRatio);
+    }
+  }
+  $("s-prog").style.width=(p*100)+"%";
+}
+function autoDurationMs(s){ return Math.max(1.2, s.hzCount/4.3/prefs.speed); } // 返回秒
+function minShowMs(s){ return clamp(s.hzCount*170,1000,3500); }
+
+/* ================= 麦克风 / VAD ================= */
+let micStream=null, audioCtx=null, analyser=null, micStarting=false, micFailed=false;
+let noiseFloor=null, calibSamples=[], calibStart=0;
+let curRMS=0;
+let vadAboveStart=0, vadSpeaking=false, vadSpeakStart=0, vadSilenceStart=0, vadSpokeEnough=false;
+
+function vadReset(){
+  vadAboveStart=0; vadSpeaking=false; vadSpeakStart=0; vadSilenceStart=0; vadSpokeEnough=false;
+}
+function speechThreshold(){ return Math.max(0.015,(noiseFloor||0.008)*2.6); }
+
+async function startMic(){
+  if(micStream||micStarting) return true;
+  if(micFailed) return false;
+  micStarting=true;
+  try{
+    micStream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true,noiseSuppression:true}});
+  }catch(e){
+    micStarting=false; micFailed=true;
+    onMicUnavailable();
+    return false;
+  }
+  micStarting=false;
+  try{
+    const AC=window.AudioContext||window.webkitAudioContext;
+    audioCtx=new AC();
+    const src=audioCtx.createMediaStreamSource(micStream);
+    analyser=audioCtx.createAnalyser(); analyser.fftSize=2048;
+    src.connect(analyser);
+  }catch(e){ /* 无分析器时音量条不动，VAD 不可用 */ }
+  calibSamples=[]; calibStart=performance.now(); noiseFloor=null;
+  $("mic-state").textContent="麦克风已开启，对着手机说一句话试试，音量条会动。";
+  updateListenLabel();
+  return true;
+}
+function onMicUnavailable(){
+  $("mic-state").textContent="麦克风没能开启。可以改用自动滚动或手动模式。";
+  if(inRun&&(prefs.mode==="smart"||prefs.mode==="vad")){
+    prefs.mode="auto"; savePrefs(); renderModes(); syncSettings(); updateModeLabel();
+    toast("麦克风不可用，已切换自动滚动");
+  }else{
+    toast("麦克风不可用");
+  }
+  updateListenLabel();
+}
+function micTick(now){
+  if(!analyser) { curRMS=0; return; }
+  const buf=new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(buf);
+  let sum=0; for(let i=0;i<buf.length;i++) sum+=buf[i]*buf[i];
+  curRMS=Math.sqrt(sum/buf.length);
+  /* 噪声底标定：启动后前 800ms 的 RMS 中位数 */
+  if(noiseFloor===null&&calibStart){
+    calibSamples.push(curRMS);
+    if(now-calibStart>=800){
+      const arr=calibSamples.slice().sort((a,b)=>a-b);
+      noiseFloor=arr[Math.floor(arr.length/2)]||0.008;
+    }
+  }
+  const vol=clamp(curRMS*3.2,0,1)*100;
+  $("vol-start").style.width=vol+"%";
+  $("vol-run").style.width=vol+"%";
+  /* VAD */
+  if(!inRun||paused||finished) return;
+  if(prefs.mode!=="smart"&&prefs.mode!=="vad") return;
+  if(noiseFloor===null) return;
+  const th=speechThreshold();
+  if(curRMS>th){
+    if(!vadAboveStart) vadAboveStart=now;
+    if(!vadSpeaking&&now-vadAboveStart>=120){ vadSpeaking=true; vadSpeakStart=vadAboveStart; }
+    vadSilenceStart=0;
+    if(vadSpeaking&&now-vadSpeakStart>=450) vadSpokeEnough=true;
+  }else{
+    vadAboveStart=0;
+    if(vadSpeaking){
+      if(!vadSilenceStart) vadSilenceStart=now;
+      const s=FLAT[cur];
+      if(s){
+        const silDur=now-vadSilenceStart;
+        const speechDur=vadSilenceStart-vadSpeakStart;
+        const shownOk=now-sentenceShownAt>=minShowMs(s);
+        let adv=false;
+        if(prefs.mode==="smart"&&asrAlive()){
+          if(s.hzCount<6){
+            /* 短句：识别难以凑够比例，靠停顿确认，但门槛更严 */
+            if(speechDur>=400&&silDur>=750&&shownOk) adv=true;
+          }else{
+            /* 识别存活时，静音单独永不推进：必须识别也对上且念到句尾，静音只作确认 */
+            const P=sensParams();
+            if(speechDur>=500&&silDur>=P.sil&&shownOk&&asrRatio>=P.confirm&&asrTailDone) adv=true;
+          }
+        }else{
+          /* 纯 VAD（停顿跳句模式，或识别不可用）：加严防乱跳——
+             静音够久、本句说话时长够（大致念完）、已显示够久，三者缺一不跳；
+             句中短停顿不到静音门槛，永不触发 */
+          const P=sensParams();
+          const needSpeech=Math.max(600, s.hzCount/4.5*1000*P.vadRatio);
+          if(speechDur>=needSpeech&&silDur>=P.vadSil&&shownOk) adv=true;
+        }
+        if(adv){
+          vadReset();
+          triggerAdvance();
+          return;
+        }
+      }
+    }
+  }
+}
+function updateListenLabel(){
+  const el=$("tb-listen");
+  const using=inRun&&(prefs.mode==="smart"||prefs.mode==="vad")&&!!micStream&&!paused;
+  el.textContent=using?"聆听中":(paused?"已暂停":"未聆听");
+  el.classList.toggle("off",!using);
+}
+
+/* ================= 语音识别 ASR ================= */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let recog=null, recogRunning=false, asrDisabled=false, asrErrStreak=0;
+let asrFinalBuf="", asrRatio=0, asrBase=0, asrTailDone=false, asrHitSet=new Set();
+function asrSupported(){ return !!SR; }
+function asrAlive(){ return asrSupported() && !asrDisabled; }
+function asrResetMatch(){
+  /* 水位隔离：只认水位之后新产生的 final 文本，旧句的词不污染新句 */
+  asrBase=asrFinalBuf.length; asrRatio=0; asrTailDone=false; asrHitSet=new Set();
+}
+function startASR(){
+  if(!asrSupported()||asrDisabled||recogRunning) return;
+  if(prefs.mode!=="smart") return;
+  try{
+    recog=new SR();
+    recog.lang="zh-CN"; recog.continuous=true; recog.interimResults=true;
+    recog.onresult=e=>{
+      asrErrStreak=0;
+      let interim="";
+      for(let i=e.resultIndex;i<e.results.length;i++){
+        const r=e.results[i];
+        if(r.isFinal) asrFinalBuf+=r[0].transcript;
+        else interim+=r[0].transcript;
+      }
+      if(asrFinalBuf.length>8000){
+        const cut=asrFinalBuf.length-4000;
+        asrFinalBuf=asrFinalBuf.slice(cut);
+        asrBase=Math.max(0,asrBase-cut);
+      }
+      matchASR(asrFinalBuf.slice(asrBase)+interim);
+    };
+    recog.onerror=e=>{
+      if(e.error==="network"||e.error==="service-not-allowed"||e.error==="not-allowed"){
+        asrErrStreak++;
+        if(asrErrStreak>=3&&!asrDisabled){
+          asrDisabled=true;
+          stopASR();
+          updateModeLabel();
+          if(inRun) toast("语音识别不可用，已切换停顿跳句");
+        }
+      }
+    };
+    recog.onend=()=>{
+      recogRunning=false;
+      if(inRun&&!finished&&prefs.mode==="smart"&&!asrDisabled){
+        setTimeout(()=>{ if(inRun&&prefs.mode==="smart"&&!asrDisabled) startASR(); },250);
+      }
+    };
+    recog.start(); recogRunning=true;
+  }catch(e){ /* 识别不可用时静默靠 VAD */ }
+}
+function stopASR(){
+  if(recog){ try{ recog.onend=null; recog.stop(); }catch(e){} recog=null; }
+  recogRunning=false;
+}
+function matchASR(effText){
+  const s=FLAT[cur];
+  if(!s||!s.target){ asrRatio=0; asrTailDone=false; asrHitSet=new Set(); return; }
+  if(!inRun||paused||finished||prefs.mode!=="smart") return;
+  const T=s.target, len=T.length;
+  /* 识别文本只取汉字 */
+  let rec="";
+  for(let i=0;i<effText.length;i++){ if(HANZI.test(effText[i])) rec+=effText[i]; }
+  /* 顺序扫描 + 1 字容错：识别错一字时允许跳过目标中的一个字继续对齐 */
+  let p=0, hits=0, tol=0, tailHit=false;
+  const hitSet=new Set();
+  for(let i=0;i<rec.length&&p<len;i++){
+    const c=rec[i];
+    if(c===T[p]){
+      hitSet.add(p); if(p===len-1) tailHit=true;
+      p++; hits++;
+    }else if(p+1<len&&c===T[p+1]){
+      hitSet.add(p+1); if(p+1===len-1) tailHit=true;
+      p+=2; hits++; tol++;
+    }
+  }
+  asrRatio=len?(hits+tol*0.5)/len:0;
+  asrTailDone=(p>=len)&&tailHit;
+  asrHitSet=hitSet;
+  renderCurrentHighlight(hitSet);
+  /* 宁可晚跳不可错跳：高比例且念到句尾，或几乎全对上，才推进 */
+  const P=sensParams();
+  if((asrRatio>=P.a&&asrTailDone)||asrRatio>=P.b){
+    triggerAdvance();
+  }
+}
+
+/* ================= 引擎调度 ================= */
+function ensureEngines(){
+  if(!inRun) return;
+  if(prefs.mode==="smart"||prefs.mode==="vad"){
+    if(!micStream&&!micFailed) startMic();
+    if(prefs.mode==="smart"&&!asrDisabled) startASR(); else stopASR();
+  }else{
+    stopASR();
+  }
+  updateListenLabel();
+}
+
+/* ================= 主循环 ================= */
+setInterval(()=>{
+  const now=performance.now();
+  micTick(now);
+  if(inRun&&!finished){
+    updateClock();
+    if(!paused&&prefs.mode==="auto"){
+      const s=FLAT[cur];
+      if(s&&now-sentenceShownAt>=autoDurationMs(s)*1000) triggerAdvance();
+    }
+  }
+},50);
+
+/* ================= WakeLock ================= */
+async function requestWake(){
+  try{ if("wakeLock" in navigator) wakeLock=await navigator.wakeLock.request("screen"); }catch(e){}
+}
+document.addEventListener("visibilitychange",()=>{
+  if(document.visibilityState==="visible"&&inRun&&!finished) requestWake();
+});
+
+/* ================= 流程 ================= */
+function showView(id){
+  ["view-start","view-run","view-end"].forEach(v=>$(v).classList.toggle("on",v===id));
+}
+function startCountdown(done){
+  const cd=$("countdown"), num=$("cd-num");
+  cd.classList.add("on");
+  let n=3;
+  const step=()=>{
+    num.textContent=n;
+    num.style.animation="none"; void num.offsetWidth; num.style.animation="";
+    if(n===0){ cd.classList.remove("on"); done(); return; }
+    n--; setTimeout(step,700);
+  };
+  num.textContent="3";
+  setTimeout(()=>{ n=2; step(); },700);
+  num.style.animation="none"; void num.offsetWidth; num.style.animation="";
+}
+function beginRun(fromStart){
+  finished=false; paused=false;
+  cur=0; partEntry=[null,null,null,null];
+  setElapsed(0);
+  lastBlockKey="";
+  inRun=true;
+  showView("view-run");
+  $("btn-pause").textContent="暂停";
+  renderSentence();
+  resetSentenceClock();
+  requestWake();
+  ensureEngines();
+  updateListenLabel();
+  if((prefs.mode==="smart"||prefs.mode==="vad")&&!micStream&&!micFailed){
+    startMic().then(ok=>{ if(ok) ensureEngines(); });
+  }
+}
+function setPaused(p){
+  if(!inRun||finished) return;
+  if(p===paused) return;
+  if(p){
+    elapsedBase=elapsedSec(); paused=true;
+    $("btn-pause").textContent="继续";
+  }else{
+    paused=false; runStartPerf=performance.now();
+    sentenceShownAt=performance.now();
+    vadReset();
+    $("btn-pause").textContent="暂停";
+  }
+  updateListenLabel();
+}
+function finish(){
+  if(finished) return;
+  finished=true; inRun=false;
+  const total=elapsedSec();
+  stopASR();
+  if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
+  $("end-total").textContent=fmt(total);
+  const d=Math.round(total-600);
+  $("end-diff").textContent= d===0?"正好 10 分钟，节奏完美。":(d>0?"比计划慢了 "+fmt(Math.abs(d))+"，看看哪段拖住了。":"比计划快了 "+fmt(Math.abs(d))+"，可以讲得再从容一点。");
+  const box=$("end-parts"); box.innerHTML="";
+  PARTS.forEach((p,i)=>{
+    const start=(partEntry[i]!==null&&partEntry[i]!==undefined)?partEntry[i]:p.t0;
+    let end;
+    if(i<PARTS.length-1){
+      end=(partEntry[i+1]!==null&&partEntry[i+1]!==undefined)?partEntry[i+1]:Math.min(total,p.t1);
+    }else end=total;
+    const actual=Math.max(0,end-start), plan=p.t1-p.t0;
+    const row=document.createElement("div"); row.className="prow";
+    row.innerHTML="<span>"+esc(p.name)+"</span><span class='pv'><b class='mono'>"+fmt(actual)+"</b> / <span class='mono'>"+fmt(plan)+"</span></span>";
+    box.appendChild(row);
+  });
+  renderChecklist($("post-list"),POST);
+  showView("view-end");
+}
+
+/* ================= 目录 ================= */
+function buildTOC(){
+  const body=$("toc-body"); body.innerHTML="";
+  PARTS.forEach((p,pi)=>{
+    const h=document.createElement("div"); h.className="toc-part";
+    h.textContent=p.name+" · "+fmt(p.t0)+"–"+fmt(p.t1)+" · "+p.sub;
+    body.appendChild(h);
+    p.blocks.forEach((b,bi)=>{
+      const btn=document.createElement("button"); btn.type="button";
+      const isCur=FLAT[cur]&&FLAT[cur].part===pi&&FLAT[cur].block===bi;
+      btn.className="toc-item"+(isCur?" cur":"");
+      btn.innerHTML="<span class='tt mono'>"+fmt(b.t0)+"–"+fmt(b.t1)+"</span><span>"+esc(b.say.slice(0,16))+"…</span>";
+      btn.addEventListener("click",()=>{
+        closeSheets();
+        setElapsed(b.t0);
+        if(partEntry[pi]===null) partEntry[pi]=b.t0;
+        goTo(BLOCK_FIRST[pi+"-"+bi]);
+      });
+      body.appendChild(btn);
+    });
+  });
+}
+function openSheet(id){
+  $("sheet-mask").classList.add("on");
+  $("sheet-toc").classList.toggle("on",id==="sheet-toc");
+  $("sheet-settings").classList.toggle("on",id==="sheet-settings");
+  $("sheet-quick").classList.toggle("on",id==="sheet-quick");
+}
+let quickWasPaused=false;
+function closeSheets(){
+  const wasQuick=$("sheet-quick").classList.contains("on");
+  $("sheet-mask").classList.remove("on");
+  $("sheet-toc").classList.remove("on");
+  $("sheet-settings").classList.remove("on");
+  $("sheet-quick").classList.remove("on");
+  if(wasQuick&&inRun&&!finished) setPaused(quickWasPaused);
+}
+function renderSens(){
+  const box=$("set-sens"); if(!box) return;
+  box.innerHTML="";
+  [["safe","保守"],["std","标准"],["fast","灵敏"]].forEach(pair=>{
+    const b=document.createElement("button"); b.type="button";
+    b.className="btn small"+(prefs.sens===pair[0]?" sel":"");
+    b.textContent=pair[1];
+    b.addEventListener("click",()=>{ prefs.sens=pair[0]; savePrefs(); renderSens(); });
+    box.appendChild(b);
+  });
+}
+
+/* ================= 事件绑定 ================= */
+$("btn-mic-test").addEventListener("click",async()=>{
+  const ok=await startMic();
+  if(ok&&audioCtx&&audioCtx.state==="suspended"){ try{ await audioCtx.resume(); }catch(e){} }
+});
+$("font-range").addEventListener("input",e=>{ prefs.fontSize=+e.target.value; savePrefs(); applyFont(); });
+$("set-font").addEventListener("input",e=>{ prefs.fontSize=+e.target.value; savePrefs(); applyFont(); });
+$("set-speed").addEventListener("input",e=>{ prefs.speed=+e.target.value; savePrefs(); syncSettings(); sentenceShownAt=performance.now(); });
+$("set-mirror").addEventListener("change",e=>{ prefs.mirror=e.target.checked; savePrefs(); applyMirror(); });
+$("start-rot").addEventListener("change",e=>{ prefs.orient=e.target.checked?"cw":"port"; savePrefs(); applyOrient(); });
+
+$("btn-start").addEventListener("click",async()=>{
+  if((prefs.mode==="smart"||prefs.mode==="vad")&&!micStream&&!micFailed){
+    await startMic();
+  }
+  if(audioCtx&&audioCtx.state==="suspended"){ try{ await audioCtx.resume(); }catch(e){} }
+  startCountdown(()=>beginRun(true));
+});
+$("btn-prev").addEventListener("click",prev);
+$("btn-next").addEventListener("click",()=>next());
+$("btn-redo").addEventListener("click",redoBlock);
+$("btn-pause").addEventListener("click",()=>setPaused(!paused));
+$("btn-toc").addEventListener("click",()=>{ buildTOC(); openSheet("sheet-toc"); });
+$("btn-quick").addEventListener("click",()=>{ quickWasPaused=paused; setPaused(true); openSheet("sheet-quick"); });
+$("btn-hint-x").addEventListener("click",()=>{ $("rotate-hint").style.display="none"; });
+$("btn-settings").addEventListener("click",()=>openSheet("sheet-settings"));
+$("sheet-mask").addEventListener("click",closeSheets);
+$("btn-quit").addEventListener("click",()=>{
+  closeSheets(); inRun=false; stopASR();
+  if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
+  showView("view-start");
+});
+$("btn-again").addEventListener("click",()=>startCountdown(()=>beginRun(true)));
+$("btn-home").addEventListener("click",()=>showView("view-start"));
+
+/* 点按主区翻页：左 1/3 上一句，右 2/3 下一句 */
+let touchStartY=null,touchStartX=null;
+$("stage").addEventListener("click",e=>{
+  if(!inRun||finished) return;
+  const r=$("stage").getBoundingClientRect();
+  const x=(e.clientX-r.left)/r.width;
+  if(x<1/3) prev(); else next();
+});
+$("stage").addEventListener("touchstart",e=>{
+  if(e.touches.length===1){ touchStartY=e.touches[0].clientY; touchStartX=e.touches[0].clientX; }
+},{passive:true});
+$("stage").addEventListener("touchend",e=>{
+  if(touchStartY===null) return;
+  const t=e.changedTouches[0];
+  const dy=t.clientY-touchStartY, dx=t.clientX-touchStartX;
+  touchStartY=null;
+  if(Math.abs(dy)>48&&Math.abs(dy)>Math.abs(dx)){
+    if(dy<0) next(); else prev();
+    e.preventDefault();
+  }
+},{passive:false});
+
+document.addEventListener("keydown",e=>{
+  if(!inRun||finished) return;
+  if($("sheet-toc").classList.contains("on")||$("sheet-settings").classList.contains("on")||$("sheet-quick").classList.contains("on")){
+    if(e.key==="Escape") closeSheets();
+    return;
+  }
+  if(e.key===" "||e.key==="ArrowRight"||e.key==="ArrowDown"){ e.preventDefault(); next(); }
+  else if(e.key==="ArrowLeft"||e.key==="ArrowUp"){ e.preventDefault(); prev(); }
+  else if(e.key==="p"||e.key==="P"){ setPaused(!paused); }
+});
+
+/* ================= 初始化 ================= */
+renderChecklist($("pre-list"),PRE);
+renderModes();
+renderSens();
+syncSettings();
+applyOrient();
+updateModeLabel();
+document.documentElement.style.setProperty("--fs",prefs.fontSize+"px");
+</script>
+</body>
+</html>
