@@ -959,6 +959,7 @@ function resetSentenceClock(){
   lockUntil=performance.now()+500;
   sentenceStartAbs=totalWritten;   /* 端侧识别只听本句开始以来的音频 */
   vadReset();
+  ondevResetSegment();
   asrResetMatch();
 }
 function goTo(idx,keepElapsed){
@@ -1081,6 +1082,7 @@ function micTick(now){
   const vol=clamp(curRMS*3.2,0,1)*100;
   $("vol-start").style.width=vol+"%";
   $("vol-run").style.width=vol+"%";
+  ondevVadTick(now);
   /* VAD */
   if(!inRun||paused||finished) return;
   if(prefs.mode!=="smart"&&prefs.mode!=="vad") return;
@@ -1202,7 +1204,7 @@ function startASR(isRetry){
       if(heard) lastAsrText=heard;
       renderAsrTestInfo();
       recoverASR();   /* 任何一次识别结果：恢复智能跟读并清零计数 */
-      if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); updateModeLabel(); }   /* 云端恢复优先云端，端侧停推理省电 */
+      if(ondevState==="active"){ ondevState="ready"; odBusy=false; updateOndevUI(); updateModeLabel(); }   /* 云端恢复优先云端，端侧停推理省电 */
       if(asrFinalBuf.length>8000){
         const cut=asrFinalBuf.length-4000;
         asrFinalBuf=asrFinalBuf.slice(cut);
@@ -1283,16 +1285,11 @@ function matchASR(effText){
   }
 }
 
-/* ================= 端侧识别（Whisper 本地推理，不依赖云端语音服务） ================= */
-const MODEL_ID="Xenova/whisper-base";   /* 远程模型仓库 id（走国内镜像加载），换模型只改这一处 */
-const ONDEV_SCRIPTS=[
-  "./assets/transformers.min.js",
-  "https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js",
-  "https://unpkg.com/@xenova/transformers@2.17.2/dist/transformers.min.js"
-];
+/* ================= 端侧识别（Whisper 在 Web Worker 里推理，主线程只采集与匹配） ================= */
 let ondevState="idle";        /* idle | loading | ready | active | off | failed */
-let ondevPipe=null, ondevBusy=false, ondevErr="", ondevStage="", ondevHintShown=false, ondevInferErrs=0;
-/* 记录失败阶段（脚本加载/模型加载/推理）与真实异常信息，截断 200 字，设置面板原样显示 */
+let ondevErr="", ondevStage="", ondevHintShown=false, ondevInferErrs=0;
+let odWorker=null, odBusy=false, odBusyId=0, odReqSeq=0, odInitTimer=null;
+/* 记录失败阶段（引擎加载/推理）与真实异常信息，截断 200 字，设置面板原样显示 */
 function ondevSetErr(stage,e){
   ondevStage=stage;
   const msg=(e&&e.message)?e.message:String(e||"未知错误");
@@ -1322,9 +1319,9 @@ function pushAudio(input, srcRate){
   rsPhase=pos-consumed;
 }
 function getSentenceAudio(){
-  /* 本句开始以来的音频，最长取最近 8 秒；不足 0.5 秒不推理 */
+  /* 本句开始以来的音频，最长取最近 6 秒；不足 0.5 秒不推理 */
   const availStart=totalWritten-ringCount;
-  const start=Math.max(sentenceStartAbs, availStart, totalWritten-16000*8);
+  const start=Math.max(sentenceStartAbs, availStart, totalWritten-16000*6);
   const n=totalWritten-start;
   if(n<8000) return null;
   const out=new Float32Array(n);
@@ -1362,75 +1359,129 @@ function updateOndevUI(pct){
   }
 }
 
-/* ---- 加载：引擎是 ESM 打包，必须用动态 import() 取模块（普通 script 标签不会挂 window.Transformers）；
-       同源优先（assets/），失败依次回退 jsdelivr、unpkg；wasm 同源映射，模型走国内镜像（失败回退官方源） ---- */
-let ondevLib=null;   /* 已加载的引擎模块对象（pipeline / env 都从它取，不再依赖 window.Transformers） */
-async function loadTransformersLib(){
-  if(ondevLib&&typeof ondevLib.pipeline==="function") return ondevLib;
-  let lastErr=null;
-  for(let i=0;i<ONDEV_SCRIPTS.length;i++){
-    try{
-      const mod=await import(ONDEV_SCRIPTS[i]);
-      let cand=null;
-      if(mod&&typeof mod.pipeline==="function") cand=mod;
-      else if(mod&&mod.default&&typeof mod.default.pipeline==="function") cand=mod.default;
-      if(cand){ ondevLib=cand; return cand; }
-      lastErr=new Error("模块已加载但未提供 pipeline："+ONDEV_SCRIPTS[i]);
-    }catch(e){ lastErr=e; }
-  }
-  throw lastErr||new Error("引擎模块加载失败");
+/* ---- Worker 推理：引擎加载与模型初始化都在 assets/asr-worker.js 里完成，
+       主线程只按协议收发消息，绝不在主线程跑推理 ---- */
+function ondevFail(stage,e){
+  if(odInitTimer){ clearTimeout(odInitTimer); odInitTimer=null; }
+  if(odWorker){ try{ odWorker.terminate(); }catch(err){} odWorker=null; }
+  odBusy=false;
+  ondevState="failed";
+  ondevSetErr(stage||"引擎加载", e);
+  updateOndevUI();
+  renderAsrTestInfo();
+  toast("端侧识别加载失败，已继续停顿跳句");
 }
-async function loadOndevice(auto){
+function loadOndevice(auto){
   if(ondevState==="loading"||ondevState==="ready"||ondevState==="active") return;
-  ondevState="loading"; ondevErr=""; ondevStage=""; updateOndevUI(0);
+  ondevState="loading"; ondevErr=""; ondevStage="引擎加载"; ondevInferErrs=0; updateOndevUI(0);
+  let w=null;
   try{
-    ondevStage="脚本加载";
-    const T=await loadTransformersLib();
-    if(!T||typeof T.pipeline!=="function") throw new Error("引擎模块已加载，但 pipeline 不存在");
-    T.env.allowRemoteModels=true;    /* 模型走远程镜像加载 */
-    T.env.allowLocalModels=false;
-    T.env.remoteHost="https://hf-mirror.com";   /* 国内镜像优先，创建失败自动回退官方源重试 */
-    T.env.useBrowserCache=true;      /* 模型只加载一次 */
-    if(T.env.backends&&T.env.backends.onnx&&T.env.backends.onnx.wasm){
-      T.env.backends.onnx.wasm.wasmPaths={
-        "ort-wasm-simd.wasm":"assets/ort/ort-wasm-simd.wasm",
-        "ort-wasm.wasm":"assets/ort/ort-wasm.wasm",
-        "ort-wasm-simd-threaded.wasm":"https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/ort-wasm-simd-threaded.wasm",
-        "ort-wasm-threaded.wasm":"https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/ort-wasm-threaded.wasm"
-      };
-    }
-    const files={};
-    const cb=info=>{
-      if(info&&info.status==="progress"&&info.file){
-        files[info.file]={loaded:info.loaded||0,total:info.total||0,pct:info.progress||0};
-        let ld=0,tt=0,any=false,pctSum=0; const ks=Object.keys(files);
-        ks.forEach(k=>{ pctSum+=files[k].pct; if(files[k].total>0){ any=true; ld+=files[k].loaded; tt+=files[k].total; } });
-        updateOndevUI(any&&tt>0?Math.round(ld/tt*100):Math.round(pctSum/Math.max(1,ks.length)));
-      }
-    };
-    ondevStage="模型加载";
-    let pipe=null;
-    try{
-      pipe=await T.pipeline("automatic-speech-recognition",MODEL_ID,{quantized:true,progress_callback:cb});
-    }catch(e1){
-      /* 镜像源创建失败：换官方源重试一次，仍失败则把真实错误抛给外层按阶段透传 */
-      T.env.remoteHost="https://huggingface.co";
-      pipe=await T.pipeline("automatic-speech-recognition",MODEL_ID,{quantized:true,progress_callback:cb});
-    }
-    if(!pipe) throw new Error("pipeline 返回为空");
-    ondevPipe=pipe;
-    ondevState="ready";
-    try{ localStorage.setItem("teleprompter-ondev-v1","1"); }catch(e){}
-    updateOndevUI(100);
-    updateModeLabel();
-    maybeActivateOndev();
-    if(!auto) toast("端侧识别已启用");
+    w=new Worker("assets/asr-worker.js",{type:"module"});
   }catch(e){
-    ondevState="failed";
-    ondevSetErr(ondevStage||"脚本加载", e);
-    updateOndevUI();
-    renderAsrTestInfo();
-    toast("端侧识别加载失败，已继续停顿跳句");
+    ondevFail("引擎加载", e);
+    return;
+  }
+  odWorker=w; odBusy=false;
+  let gotProgress=false;
+  w.onmessage=ev=>{
+    const m=(ev&&ev.data)||{};
+    if(m.type==="progress"){
+      gotProgress=true;
+      if(odInitTimer){ clearTimeout(odInitTimer); odInitTimer=null; }
+      if(ondevState==="loading") updateOndevUI(typeof m.pct==="number"?Math.round(m.pct):0);
+    }else if(m.type==="ready"){
+      if(odInitTimer){ clearTimeout(odInitTimer); odInitTimer=null; }
+      if(ondevState!=="loading") return;
+      ondevState="ready";
+      try{ localStorage.setItem("teleprompter-ondev-v1","1"); }catch(e){}
+      updateOndevUI(100);
+      updateModeLabel();
+      maybeActivateOndev();
+      if(!auto) toast("端侧识别已启用");
+    }else if(m.type==="result"){
+      if(m.id!==odBusyId) return;
+      odBusy=false; ondevInferErrs=0;
+      const txt=(typeof m.text==="string")?m.text:"";
+      if(txt){
+        lastAsrText=txt;
+        renderAsrTestInfo();
+        if(ondevState==="active") matchASR(txt);   /* 结果喂现有匹配入口，推进判定不变 */
+      }
+      /* 实时跟读衔接：还在说话就立刻发下一轮；停顿定版在等就补发定版轮 */
+      if(ondevState==="active"&&inRun&&!paused&&!finished&&prefs.mode==="smart"){
+        if(odFinalPending){ odFinalPending=false; ondevSendAudio(true); }
+        else if(odSpkStart&&!odSilStart) ondevSendAudio(false);
+      }
+    }else if(m.type==="error"){
+      const msg=m.message||"Worker 报错";
+      if(ondevState==="loading"){
+        ondevFail(m.stage||"引擎加载", new Error(msg));
+      }else{
+        odBusy=false;
+        ondevSetErr(m.stage||"推理", new Error(msg));
+        renderAsrTestInfo();
+        ondevInferErrs++;
+        if(ondevInferErrs>=3){
+          ondevInferErrs=0;
+          if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); updateModeLabel(); }
+          toast("端侧识别加载失败，已继续停顿跳句");
+        }
+      }
+    }
+  };
+  w.onerror=ev=>{
+    if(ondevState==="loading"){
+      ondevFail("引擎加载", new Error((ev&&ev.message)||"Worker 加载失败"));
+    }else{
+      odBusy=false;
+    }
+  };
+  /* 20 秒内既无 ready 也无 progress：按初始化失败走兜底 */
+  odInitTimer=setTimeout(()=>{
+    odInitTimer=null;
+    if(ondevState==="loading"&&!gotProgress) ondevFail("引擎加载", new Error("Worker 初始化超时（20 秒无响应）"));
+  },20000);
+  try{ w.postMessage({type:"init"}); }
+  catch(e){ ondevFail("引擎加载", e); }
+}
+
+/* ---- 触发节奏（实时跟读）：说话期间连续推理——Worker 空闲且正在说话就立刻发下一轮，
+       result 回来时若还在说话马上接着发，每次 result 都刷新变黄进度；
+       停顿（静音≥500ms）发最后一轮定版推理，按现有判定推进；
+       发音频前先查增量：比上一轮新增不足 0.3 秒就跳过，防空转（定版轮不查增量，确保句尾能定版） ---- */
+let odSpkStart=0, odSilStart=0, odSegFired=false, odLastSentAbs=0, odFinalPending=false;
+function ondevResetSegment(){
+  odSpkStart=0; odSilStart=0; odSegFired=false; odFinalPending=false;
+  odLastSentAbs=sentenceStartAbs;
+}
+function ondevSendAudio(force){
+  if(odBusy||!odWorker||ondevState!=="active") return;
+  if(!force&&totalWritten-odLastSentAbs<4800) return;   /* 新增音频不足 0.3 秒（16kHz×0.3），跳过本轮 */
+  const audio=getSentenceAudio();
+  if(!audio) return;
+  const s=FLAT[cur];
+  const id=++odReqSeq;
+  odBusy=true; odBusyId=id; odLastSentAbs=totalWritten;
+  try{
+    odWorker.postMessage({type:"audio", id:id, audio:audio, prompt:s?s.text:""}, [audio.buffer]);
+  }catch(e){ odBusy=false; }
+}
+function ondevVadTick(now){
+  if(ondevState!=="active"||!odWorker) return;
+  if(!inRun||paused||finished||prefs.mode!=="smart") return;
+  if(noiseFloor===null) return;
+  if(curRMS>speechThreshold()){
+    if(!odSpkStart){ odSpkStart=now; odSegFired=false; odFinalPending=false; }
+    odSilStart=0;
+    if(!odBusy) ondevSendAudio(false);   /* 说话中连续推理：空闲就发，不等固定间隔 */
+  }else if(odSpkStart){
+    if(!odSilStart) odSilStart=now;
+    if(!odSegFired&&odSilStart-odSpkStart>=400&&now-odSilStart>=500){
+      odSegFired=true;
+      if(odBusy) odFinalPending=true;   /* 正忙：等当前 result 回来立刻补发定版轮 */
+      else ondevSendAudio(true);
+      odSpkStart=0;
+    }
   }
 }
 function ondevDownloaded(){
@@ -1452,37 +1503,6 @@ function maybeActivateOndev(){
   }
 }
 
-/* ---- 推理节奏：每 1200ms 一轮，推理中跳过本轮不排队；结果喂现有 matchASR 同一入口 ---- */
-function ondevTick(){
-  maybeActivateOndev();
-  if(ondevState!=="active"||ondevBusy||!ondevPipe) return;
-  if(!inRun||paused||finished||prefs.mode!=="smart") return;
-  const audio=getSentenceAudio();
-  if(!audio) return;
-  ondevBusy=true;
-  ondevPipe(audio,{language:"chinese",task:"transcribe"}).then(out=>{
-    ondevBusy=false; ondevInferErrs=0;
-    const txt=(out&&typeof out.text==="string")?out.text:"";
-    if(txt){
-      lastAsrText=txt;
-      renderAsrTestInfo();
-      if(ondevState==="active") matchASR(txt);   /* 当作 interim 文本，推进判定沿用现有保守参数 */
-    }
-  }).catch(err=>{
-    ondevBusy=false;
-    ondevSetErr("推理", err);
-    renderAsrTestInfo();
-    ondevInferErrs++;
-    if(ondevInferErrs>=3){
-      ondevInferErrs=0;
-      ondevState="ready";
-      updateOndevUI(); updateModeLabel();
-      toast("端侧识别加载失败，已继续停顿跳句");
-    }
-  });
-}
-setInterval(ondevTick,1200);
-
 /* ================= 引擎调度 ================= */
 function ensureEngines(){
   if(!inRun) return;
@@ -1494,7 +1514,7 @@ function ensureEngines(){
     }else stopASR();
   }else{
     stopASR(); clearAsrRetry();
-    if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); }
+    if(ondevState==="active"){ ondevState="ready"; odBusy=false; updateOndevUI(); }
   }
   /* 端侧：云端彻底不可用且模型下过时自动接管；已就绪则按需激活 */
   if(prefs.mode==="smart"&&(!asrSupported()||asrGaveUp)) maybeAutoLoadOndev();
@@ -1577,7 +1597,7 @@ function finish(){
   finished=true; inRun=false;
   const total=elapsedSec();
   stopASR(); resetAsrHealth();
-  if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); }
+  if(ondevState==="active"){ ondevState="ready"; odBusy=false; updateOndevUI(); }
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   $("end-total").textContent=fmt(total);
   const d=Math.round(total-600);
@@ -1679,7 +1699,7 @@ $("btn-ondevice").addEventListener("click",()=>{
 });
 $("btn-ondevice-off").addEventListener("click",()=>{
   if(ondevState==="ready"||ondevState==="active"){
-    ondevState="off"; updateOndevUI(); updateModeLabel();
+    ondevState="off"; odBusy=false; updateOndevUI(); updateModeLabel();
     toast("端侧识别已关闭");
   }
 });
@@ -1712,7 +1732,7 @@ $("btn-asr-test").addEventListener("click",()=>{
 $("sheet-mask").addEventListener("click",closeSheets);
 $("btn-quit").addEventListener("click",()=>{
   closeSheets(); inRun=false; stopASR(); resetAsrHealth();
-  if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); }
+  if(ondevState==="active"){ ondevState="ready"; odBusy=false; updateOndevUI(); }
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   showView("view-start");
 });
