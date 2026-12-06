@@ -1400,7 +1400,7 @@ function loadOndevice(auto){
   ondevState="loading"; ondevErr=""; ondevStage="引擎加载"; ondevInferErrs=0; updateOndevUI(0);
   let w=null;
   try{
-    w=new Worker("assets/asr-worker.js",{type:"module"});
+    w=new Worker("assets/asr-worker.js?v=3",{type:"module"});
   }catch(e){
     ondevFail("引擎加载", e);
     return;
