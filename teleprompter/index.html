@@ -1,6 +1,46 @@
 <!doctype html>
 <html lang="zh-CN">
 <head>
+<script>
+
+(function(){
+  var cache={};
+  var origFetch=window.fetch.bind(window);
+  function isPart(u){return /\.b64\.\d+$/.test(u);}
+  function needs(u){return /assets\/(ort\/[^?]+\.wasm|models\/[^?]+\.(onnx|json))$/.test(u) && !isPart(u);}
+  async function assemble(u){
+    if(cache[u]) return cache[u].slice(0);
+    var chunks=[], total=0;
+    for(var i=0;;i++){
+      var r=await origFetch(u+'.b64.'+i);
+      if(!r.ok) break;
+      var t=await r.text();
+      var bin=atob(t.trim());
+      var arr=new Uint8Array(bin.length);
+      for(var j=0;j<bin.length;j++) arr[j]=bin.charCodeAt(j);
+      chunks.push(arr); total+=arr.length;
+    }
+    if(!chunks.length) return null;
+    var out=new Uint8Array(total), off=0;
+    chunks.forEach(function(c){out.set(c,off);off+=c.length;});
+    cache[u]=out;
+    return out.slice(0);
+  }
+  window.fetch=async function(input, init){
+    var u = typeof input==='string'? input : (input&&input.url)||'';
+    var path = u.split('?')[0];
+    if(needs(path)){
+      var bytes=await assemble(path);
+      if(bytes){
+        var ct = path.endsWith('.wasm')? 'application/wasm' : (path.endsWith('.json')? 'application/json':'application/octet-stream');
+        return new Response(bytes,{status:200,headers:{'Content-Type':ct,'Content-Length':String(bytes.length)}});
+      }
+    }
+    return origFetch(input, init);
+  };
+})();
+</script>
+
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="color-scheme" content="dark" />
@@ -506,10 +546,10 @@
   <div class="set-row">
     <div class="lab">端侧识别</div>
     <div class="rowflex">
-      <button class="btn small" id="btn-ondevice" type="button">启用端侧识别（下载约80MB，仅一次）</button>
+      <button class="btn small" id="btn-ondevice" type="button">启用端侧识别（加载约80MB，仅一次）</button>
       <button class="btn small ghost" id="btn-ondevice-off" type="button" style="display:none">关闭端侧</button>
     </div>
-    <div id="ondevice-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7">在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务，国内直连可用。首次启用下载约 80MB 模型，只下一次，之后从缓存秒开。</div>
+    <div id="ondevice-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7">在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务。引擎与模型都从页面同目录加载，首次启用约 80MB，只加载一次，之后从缓存秒开。</div>
   </div>
   <div class="set-row">
     <div class="lab">自动滚动语速</div>
@@ -1202,7 +1242,7 @@ function renderAsrTestInfo(){
     "接口："+(asrSupported()?"存在（SpeechRecognition 可用）":"不存在（两个接口都没有）")+"<br>"+
     "最近错误："+esc(lastAsrError)+"<br>"+
     "最近识别："+(lastAsrText?esc(lastAsrText):"（暂无）")+"<br>"+
-    "端侧识别："+esc(ondevState)+(ondevErr?("<br>端侧错误："+esc(ondevErr)):"");
+    "端侧识别："+esc(ondevState)+(ondevErr?("<br>端侧错误："+(ondevStage?("【"+esc(ondevStage)+"】"):"")+esc(ondevErr)):"");
 }
 function matchASR(effText){
   const s=FLAT[cur];
@@ -1237,10 +1277,20 @@ function matchASR(effText){
 }
 
 /* ================= 端侧识别（Whisper 本地推理，不依赖云端语音服务） ================= */
-const MODEL_ID="Xenova/whisper-base";   /* 日后换模型只改这一处 */
-const ONDEV_CDN="https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js";
+const MODEL_ID="Xenova/whisper-base";   /* 远程模型仓库 id（走国内镜像加载），换模型只改这一处 */
+const ONDEV_SCRIPTS=[
+  "assets/transformers.min.js",
+  "https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js",
+  "https://unpkg.com/@xenova/transformers@2.17.2/dist/transformers.min.js"
+];
 let ondevState="idle";        /* idle | loading | ready | active | off | failed */
-let ondevPipe=null, ondevBusy=false, ondevErr="", ondevHintShown=false, ondevInferErrs=0;
+let ondevPipe=null, ondevBusy=false, ondevErr="", ondevStage="", ondevHintShown=false, ondevInferErrs=0;
+/* 记录失败阶段（脚本加载/模型加载/推理）与真实异常信息，截断 200 字，设置面板原样显示 */
+function ondevSetErr(stage,e){
+  ondevStage=stage;
+  const msg=(e&&e.message)?e.message:String(e||"未知错误");
+  ondevErr=msg.slice(0,200);
+}
 
 /* ---- 音频环形缓冲：16kHz 单声道 Float32，保留最近 12 秒 ---- */
 const RB_CAP=16000*12;
@@ -1282,8 +1332,8 @@ function updateOndevUI(pct){
   if(off) off.style.display=(ondevState==="ready"||ondevState==="active")?"":"none";
   if(ondevState==="loading"){
     b.disabled=true;
-    b.textContent="正在下载模型… "+(pct!=null?pct:0)+"%";
-    if(info) info.textContent="正在下载 Whisper 模型（约 80MB），只下这一次，之后走浏览器缓存。";
+    b.textContent="正在加载模型… "+(pct!=null?pct:0)+"%";
+    if(info) info.textContent="正在从国内镜像下载 Whisper 模型（约 80MB），只下载这一次，之后走浏览器缓存。";
   }else if(ondevState==="ready"||ondevState==="active"){
     b.disabled=false;
     b.textContent=ondevState==="active"?"端侧识别已启用（运行中）":"端侧识别已启用";
@@ -1297,34 +1347,56 @@ function updateOndevUI(pct){
   }else if(ondevState==="failed"){
     b.disabled=false;
     b.textContent="端侧识别加载失败，点此重试";
-    if(info) info.textContent="最近错误："+(ondevErr||"未知错误");
+    if(info) info.textContent="最近错误："+(ondevErr?((ondevStage?("【"+ondevStage+"】"):"")+ondevErr):"未知错误");
   }else{
     b.disabled=false;
-    b.textContent="启用端侧识别（下载约80MB，仅一次）";
-    if(info) info.textContent="在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务，国内直连可用。首次启用下载约 80MB 模型，只下一次，之后从缓存秒开。";
+    b.textContent="启用端侧识别（加载约80MB，仅一次）";
+    if(info) info.textContent="在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务。引擎同源加载，模型从国内镜像下载，首次启用约 80MB，只下载一次，之后从缓存秒开。";
   }
 }
 
-/* ---- 加载：jsdelivr 取引擎，hf-mirror 优先取模型，失败回退官方源再试一次 ---- */
-function loadTransformersLib(){
+/* ---- 加载：引擎脚本同源优先（assets/），失败依次回退 jsdelivr、unpkg；wasm 同源映射，模型走国内镜像（失败回退官方源） ---- */
+function loadScriptOnce(src){
   return new Promise((res,rej)=>{
-    if(window.Transformers) return res();
     const sc=document.createElement("script");
-    sc.src=ONDEV_CDN;
+    sc.src=src;
     sc.onload=()=>res();
-    sc.onerror=()=>rej(new Error("引擎脚本加载失败"));
+    sc.onerror=()=>rej(new Error("脚本加载失败："+src));
     document.head.appendChild(sc);
   });
 }
+async function loadTransformersLib(){
+  if(window.Transformers&&window.Transformers.pipeline) return;
+  let lastErr=null;
+  for(let i=0;i<ONDEV_SCRIPTS.length;i++){
+    try{
+      await loadScriptOnce(ONDEV_SCRIPTS[i]);
+      if(window.Transformers&&window.Transformers.pipeline) return;
+      lastErr=new Error("脚本已加载但未提供 Transformers.pipeline："+ONDEV_SCRIPTS[i]);
+    }catch(e){ lastErr=e; }
+  }
+  throw lastErr||new Error("引擎脚本加载失败");
+}
 async function loadOndevice(auto){
   if(ondevState==="loading"||ondevState==="ready"||ondevState==="active") return;
-  ondevState="loading"; ondevErr=""; updateOndevUI(0);
+  ondevState="loading"; ondevErr=""; ondevStage=""; updateOndevUI(0);
   try{
+    ondevStage="脚本加载";
     await loadTransformersLib();
     const T=window.Transformers;
-    if(!T||!T.pipeline) throw new Error("引擎初始化失败");
+    if(!T||!T.pipeline) throw new Error("引擎脚本已加载，但 Transformers.pipeline 不存在");
+    T.env.allowRemoteModels=true;    /* 模型走远程镜像加载 */
     T.env.allowLocalModels=false;
-    T.env.useBrowserCache=true;   /* 模型只下载一次 */
+    T.env.remoteHost="https://hf-mirror.com";   /* 国内镜像优先，创建失败自动回退官方源重试 */
+    T.env.useBrowserCache=true;      /* 模型只加载一次 */
+    if(T.env.backends&&T.env.backends.onnx&&T.env.backends.onnx.wasm){
+      T.env.backends.onnx.wasm.wasmPaths={
+        "ort-wasm-simd.wasm":"assets/ort/ort-wasm-simd.wasm",
+        "ort-wasm.wasm":"assets/ort/ort-wasm.wasm",
+        "ort-wasm-simd-threaded.wasm":"https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/ort-wasm-simd-threaded.wasm",
+        "ort-wasm-threaded.wasm":"https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/ort-wasm-threaded.wasm"
+      };
+    }
     const files={};
     const cb=info=>{
       if(info&&info.status==="progress"&&info.file){
@@ -1334,15 +1406,16 @@ async function loadOndevice(auto){
         updateOndevUI(any&&tt>0?Math.round(ld/tt*100):Math.round(pctSum/Math.max(1,ks.length)));
       }
     };
-    let pipe=null,lastErr=null;
-    const hosts=["https://hf-mirror.com","https://huggingface.co"];
-    for(let hi=0;hi<hosts.length&&!pipe;hi++){
-      try{
-        T.env.remoteHost=hosts[hi];
-        pipe=await T.pipeline("automatic-speech-recognition",MODEL_ID,{quantized:true,progress_callback:cb});
-      }catch(e){ lastErr=e; }
+    ondevStage="模型加载";
+    let pipe=null;
+    try{
+      pipe=await T.pipeline("automatic-speech-recognition",MODEL_ID,{quantized:true,progress_callback:cb});
+    }catch(e1){
+      /* 镜像源创建失败：换官方源重试一次，仍失败则把真实错误抛给外层按阶段透传 */
+      T.env.remoteHost="https://huggingface.co";
+      pipe=await T.pipeline("automatic-speech-recognition",MODEL_ID,{quantized:true,progress_callback:cb});
     }
-    if(!pipe) throw lastErr||new Error("模型加载失败");
+    if(!pipe) throw new Error("pipeline 返回为空");
     ondevPipe=pipe;
     ondevState="ready";
     try{ localStorage.setItem("teleprompter-ondev-v1","1"); }catch(e){}
@@ -1352,7 +1425,7 @@ async function loadOndevice(auto){
     if(!auto) toast("端侧识别已启用");
   }catch(e){
     ondevState="failed";
-    ondevErr=(e&&e.message)||String(e);
+    ondevSetErr(ondevStage||"脚本加载", e);
     updateOndevUI();
     renderAsrTestInfo();
     toast("端侧识别加载失败，已继续停顿跳句");
@@ -1395,7 +1468,7 @@ function ondevTick(){
     }
   }).catch(err=>{
     ondevBusy=false;
-    ondevErr=(err&&err.message)||String(err);
+    ondevSetErr("推理", err);
     renderAsrTestInfo();
     ondevInferErrs++;
     if(ondevInferErrs>=3){
