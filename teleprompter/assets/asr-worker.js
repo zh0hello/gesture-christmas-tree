@@ -42,12 +42,15 @@ async function init(){
   env.allowRemoteModels = true;
   env.allowLocalModels = false;
   env.useBrowserCache = true;
+  const ORT_BASE = 'https://zh0hello.github.io/gesture-christmas-tree/teleprompter/assets/ort/';
   env.backends.onnx.wasm.wasmPaths = {
-    'ort-wasm-simd.wasm': './ort/ort-wasm-simd.wasm',
-    'ort-wasm.wasm': './ort/ort-wasm.wasm',
-    'ort-wasm-simd-threaded.wasm': 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/ort-wasm-simd-threaded.wasm',
-    'ort-wasm-threaded.wasm': 'https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/ort-wasm-threaded.wasm'
+    'ort-wasm-simd.wasm': ORT_BASE + 'ort-wasm-simd.wasm',
+    'ort-wasm.wasm': ORT_BASE + 'ort-wasm.wasm',
+    'ort-wasm-simd-threaded.wasm': ORT_BASE + 'ort-wasm-simd.wasm',
+    'ort-wasm-threaded.wasm': ORT_BASE + 'ort-wasm.wasm'
   };
+  env.backends.onnx.wasm.numThreads = 1;
+  env.backends.onnx.wasm.proxy = false;
   const progress = (p) => {
     if (p && p.status === 'progress' && typeof p.progress === 'number'){
       self.postMessage({ type: 'progress', pct: Math.round(p.progress) });
@@ -71,11 +74,18 @@ async function init(){
   }
   if (!transcriber){
     let diag = '';
+    for (const h of ['https://hf-mirror.com', 'https://huggingface.co']){
+      try {
+        const r = await origFetch(h + '/Xenova/whisper-base/resolve/main/config.json');
+        const j = await r.json();
+        diag += ' [' + h.split('//')[1] + ' type=' + j.model_type + ' arch=' + JSON.stringify(j.architectures) + ']';
+      } catch (e){ diag += ' [' + h.split('//')[1] + ' fail]'; }
+    }
     try {
-      const r = await origFetch('https://hf-mirror.com/Xenova/whisper-base/resolve/main/config.json');
-      const j = await r.json();
-      diag = ' [cfg type=' + j.model_type + ' arch=' + JSON.stringify(j.architectures) + ']';
-    } catch (e){ diag = ' [cfg fetch fail]'; }
+      const w = await self.fetch('https://zh0hello.github.io/gesture-christmas-tree/teleprompter/assets/ort/ort-wasm-simd.wasm');
+      const buf = await w.arrayBuffer();
+      diag += ' [wasm ' + w.status + ' ' + buf.byteLength + 'B]';
+    } catch (e){ diag += ' [wasm fail]'; }
     throw new Error(String(lastErr && lastErr.message || lastErr) + diag);
   }
   self.postMessage({ type: 'ready' });
