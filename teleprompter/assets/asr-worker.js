@@ -41,7 +41,7 @@ async function init(){
   if (typeof pipeline !== 'function') throw new Error('transformers module missing pipeline');
   env.allowRemoteModels = true;
   env.allowLocalModels = false;
-  env.useBrowserCache = false;
+  env.useBrowserCache = true;
   env.backends.onnx.wasm.wasmPaths = {
     'ort-wasm-simd.wasm': './ort/ort-wasm-simd.wasm',
     'ort-wasm.wasm': './ort/ort-wasm.wasm',
@@ -55,13 +55,19 @@ async function init(){
   };
   const hosts = ['https://hf-mirror.com', 'https://huggingface.co'];
   let lastErr = null;
-  for (const host of hosts){
-    env.remoteHost = host;
-    try {
-      transcriber = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { quantized: true, progress_callback: progress });
-      lastErr = null;
-      break;
-    } catch (e){ lastErr = e; transcriber = null; }
+  for (let attempt = 0; attempt < 2 && !transcriber; attempt++){
+    for (const host of hosts){
+      env.remoteHost = host;
+      try {
+        transcriber = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { quantized: true, progress_callback: progress });
+        lastErr = null;
+        break;
+      } catch (e){ lastErr = e; transcriber = null; }
+    }
+    if (!transcriber && attempt === 0){
+      // Poisoned cache recovery: clear transformers cache and retry once.
+      try { if (self.caches) await self.caches.delete('transformers-cache'); } catch (e){}
+    }
   }
   if (!transcriber){
     let diag = '';
