@@ -35,7 +35,7 @@ let transcriber = null;
 let busy = false;
 
 async function init(){
-  const T = await import('./transformers.min.js');
+  const T = await import('https://zh0hello.github.io/gesture-christmas-tree/teleprompter/assets/transformers.min.js');
   const pipeline = T.pipeline || (T.default && T.default.pipeline);
   const env = T.env || (T.default && T.default.env);
   if (typeof pipeline !== 'function') throw new Error('transformers module missing pipeline');
