@@ -345,9 +345,9 @@
     #view-run .controls .btn{ min-height:44px; }
     #view-run .controls #btn-prev, #view-run .controls #btn-next{ flex:1.2; }
     #view-run .controls #btn-pause{ flex:1.5; }
-    #view-run .controls #btn-toc, #view-run .controls #btn-quick, #view-run .controls #btn-end{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
+    #view-run .controls #btn-toc, #view-run .controls #btn-quick, #view-run .controls #btn-end, #view-run .controls #btn-settings{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
     #view-run .controls #btn-end{ display:inline-flex; }
-    #view-run .controls #btn-redo, #view-run .controls #btn-settings{ display:none; }
+    #view-run .controls #btn-redo{ display:none; }
   }
 
   /* ---------- CSS 旋转横版（应用锁竖屏、媒体查询触发不了时用） ---------- */
@@ -402,10 +402,10 @@
   body.rot-cw #view-run .controls #btn-pause, body.rot-ccw #view-run .controls #btn-pause{ flex:1.5; }
   body.rot-cw #view-run .controls #btn-toc, body.rot-ccw #view-run .controls #btn-toc,
   body.rot-cw #view-run .controls #btn-quick, body.rot-ccw #view-run .controls #btn-quick,
-  body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
+  body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end,
+  body.rot-cw #view-run .controls #btn-settings, body.rot-ccw #view-run .controls #btn-settings{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
   body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end{ display:inline-flex; }
-  body.rot-cw #view-run .controls #btn-redo, body.rot-ccw #view-run .controls #btn-redo,
-  body.rot-cw #view-run .controls #btn-settings, body.rot-ccw #view-run .controls #btn-settings{ display:none; }
+  body.rot-cw #view-run .controls #btn-redo, body.rot-ccw #view-run .controls #btn-redo{ display:none; }
 </style>
 </head>
 <body>
@@ -1279,7 +1279,7 @@ function matchASR(effText){
 /* ================= 端侧识别（Whisper 本地推理，不依赖云端语音服务） ================= */
 const MODEL_ID="Xenova/whisper-base";   /* 远程模型仓库 id（走国内镜像加载），换模型只改这一处 */
 const ONDEV_SCRIPTS=[
-  "assets/transformers.min.js",
+  "./assets/transformers.min.js",
   "https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js",
   "https://unpkg.com/@xenova/transformers@2.17.2/dist/transformers.min.js"
 ];
@@ -1355,36 +1355,31 @@ function updateOndevUI(pct){
   }
 }
 
-/* ---- 加载：引擎脚本同源优先（assets/），失败依次回退 jsdelivr、unpkg；wasm 同源映射，模型走国内镜像（失败回退官方源） ---- */
-function loadScriptOnce(src){
-  return new Promise((res,rej)=>{
-    const sc=document.createElement("script");
-    sc.src=src;
-    sc.onload=()=>res();
-    sc.onerror=()=>rej(new Error("脚本加载失败："+src));
-    document.head.appendChild(sc);
-  });
-}
+/* ---- 加载：引擎是 ESM 打包，必须用动态 import() 取模块（普通 script 标签不会挂 window.Transformers）；
+       同源优先（assets/），失败依次回退 jsdelivr、unpkg；wasm 同源映射，模型走国内镜像（失败回退官方源） ---- */
+let ondevLib=null;   /* 已加载的引擎模块对象（pipeline / env 都从它取，不再依赖 window.Transformers） */
 async function loadTransformersLib(){
-  if(window.Transformers&&window.Transformers.pipeline) return;
+  if(ondevLib&&typeof ondevLib.pipeline==="function") return ondevLib;
   let lastErr=null;
   for(let i=0;i<ONDEV_SCRIPTS.length;i++){
     try{
-      await loadScriptOnce(ONDEV_SCRIPTS[i]);
-      if(window.Transformers&&window.Transformers.pipeline) return;
-      lastErr=new Error("脚本已加载但未提供 Transformers.pipeline："+ONDEV_SCRIPTS[i]);
+      const mod=await import(ONDEV_SCRIPTS[i]);
+      let cand=null;
+      if(mod&&typeof mod.pipeline==="function") cand=mod;
+      else if(mod&&mod.default&&typeof mod.default.pipeline==="function") cand=mod.default;
+      if(cand){ ondevLib=cand; return cand; }
+      lastErr=new Error("模块已加载但未提供 pipeline："+ONDEV_SCRIPTS[i]);
     }catch(e){ lastErr=e; }
   }
-  throw lastErr||new Error("引擎脚本加载失败");
+  throw lastErr||new Error("引擎模块加载失败");
 }
 async function loadOndevice(auto){
   if(ondevState==="loading"||ondevState==="ready"||ondevState==="active") return;
   ondevState="loading"; ondevErr=""; ondevStage=""; updateOndevUI(0);
   try{
     ondevStage="脚本加载";
-    await loadTransformersLib();
-    const T=window.Transformers;
-    if(!T||!T.pipeline) throw new Error("引擎脚本已加载，但 Transformers.pipeline 不存在");
+    const T=await loadTransformersLib();
+    if(!T||typeof T.pipeline!=="function") throw new Error("引擎模块已加载，但 pipeline 不存在");
     T.env.allowRemoteModels=true;    /* 模型走远程镜像加载 */
     T.env.allowLocalModels=false;
     T.env.remoteHost="https://hf-mirror.com";   /* 国内镜像优先，创建失败自动回退官方源重试 */
