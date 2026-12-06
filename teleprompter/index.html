@@ -43,6 +43,7 @@
   .btn.primary{ background:var(--accent); border-color:var(--accent); color:#191204; font-weight:700; }
   .btn.ghost{ background:transparent; }
   .btn.small{ min-height:40px; padding:8px 14px; font-size:14px; border-radius:10px; }
+  .land-only{ display:none; }
 
   /* ---------- 横放提示 ---------- */
   .rotate-hint{
@@ -263,31 +264,50 @@
     .seg-labels{ margin-top:20px; }
   }
 
-  /* ---------- 横屏双栏（纯 CSS，不动竖屏单栏） ---------- */
+  /* ---------- 横屏上下布局（操作上半屏 / 台词下半屏，纯 CSS，不动竖屏单栏） ---------- */
   @media (orientation:landscape){
     #view-run.on{
       display:grid;
-      grid-template-columns:36% 64%;
-      grid-template-rows:auto auto 1fr auto auto auto;
+      grid-template-columns:1fr auto;
+      grid-template-rows:auto auto minmax(0,2fr) minmax(0,3fr) auto;
       grid-template-areas:
-        "top stage"
-        "top2 stage"
-        "act stage"
-        "seg stage"
-        "seglab stage"
-        "ctl stage";
+        "top top2"
+        "seg seg"
+        "act act"
+        "stage stage"
+        "ctl ctl";
     }
-    #view-run .topbar{ grid-area:top; flex-wrap:wrap; }
-    #view-run .topbar2{ grid-area:top2; }
-    #view-run .actbar{ grid-area:act; font-size:22px; line-height:1.5; align-self:start; }
-    #view-run .actbar .act-next{ font-size:17px; }
-    #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; gap:10px; justify-content:center; }
-    #view-run .s-cur{ font-size:calc(var(--fs) * 1.4); line-height:1.35; }
+    #view-run .topbar{ grid-area:top; padding:6px 14px; padding-top:calc(6px + env(safe-area-inset-top)); }
+    #view-run .topbar .where{ display:flex; align-items:baseline; gap:8px; }
+    #view-run .topbar .where .ptime{ margin-top:0; }
+    #view-run .topbar .clock{ font-size:18px; }
+    #view-run .topbar2{ grid-area:top2; padding:6px 14px; }
+    #view-run .topbar2 .vol-track{ display:none; }
+    #view-run .segbar{ grid-area:seg; margin:20px 14px 2px; width:auto; max-width:none; height:8px; }
+    #view-run .seg-labels{ display:none; }
+    #view-run .actbar{
+      grid-area:act; min-height:0; overflow-y:auto;
+      display:flex; flex-direction:column; padding:12px 18px;
+      font-size:24px; line-height:1.5;
+    }
+    #view-run .actbar .act-label{ display:block; font-size:13px; letter-spacing:2px; margin-bottom:4px; }
+    #view-run #act-text{ font-weight:700; }
+    #view-run .actbar .act-next{
+      flex:none; margin-top:8px; font-size:16px; line-height:1.4; color:var(--dim); opacity:1;
+      white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+    }
+    #view-run .stage{ grid-area:stage; min-height:0; height:100%; padding:10px 22px; gap:12px; justify-content:center; }
+    #view-run .s-prev{ font-size:20px; }
+    #view-run .s-next{ font-size:22px; }
+    #view-run .s-cur{ font-size:clamp(30px,7vh,64px); line-height:1.35; }
     #view-run .s-prev:empty, #view-run .s-next:empty{ display:none; min-height:0; }
-    #view-run .segbar{ grid-area:seg; margin:22px 14px 0; width:auto; max-width:none; }
-    #view-run .seg-labels{ grid-area:seglab; margin:20px 14px 0; width:auto; max-width:none; }
-    #view-run .controls{ grid-area:ctl; flex-wrap:wrap; margin:0; width:auto; max-width:none; }
-    #view-run .controls .btn{ flex:1 1 30%; }
+    #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; padding:8px 12px calc(8px + env(safe-area-inset-bottom)); }
+    #view-run .controls .btn{ min-height:44px; }
+    #view-run .controls #btn-prev, #view-run .controls #btn-next{ flex:1.2; }
+    #view-run .controls #btn-pause{ flex:1.5; }
+    #view-run .controls #btn-toc, #view-run .controls #btn-quick, #view-run .controls #btn-end{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
+    #view-run .controls #btn-end{ display:inline-flex; }
+    #view-run .controls #btn-redo, #view-run .controls #btn-settings{ display:none; }
   }
 
   /* ---------- CSS 旋转横版（应用锁竖屏、媒体查询触发不了时用） ---------- */
@@ -301,28 +321,51 @@
   body.rot-cw .sheet, body.rot-ccw .sheet{ max-height:94%; }
   body.rot-cw #view-run.on, body.rot-ccw #view-run.on{
     display:grid;
-    grid-template-columns:36% 64%;
-    grid-template-rows:auto auto 1fr auto auto auto;
+    grid-template-columns:1fr auto;
+    grid-template-rows:auto auto minmax(0,2fr) minmax(0,3fr) auto;
     grid-template-areas:
-      "top stage"
-      "top2 stage"
-      "act stage"
-      "seg stage"
-      "seglab stage"
-      "ctl stage";
+      "top top2"
+      "seg seg"
+      "act act"
+      "stage stage"
+      "ctl ctl";
   }
-  body.rot-cw #view-run .topbar, body.rot-ccw #view-run .topbar{ grid-area:top; flex-wrap:wrap; }
-  body.rot-cw #view-run .topbar2, body.rot-ccw #view-run .topbar2{ grid-area:top2; }
-  body.rot-cw #view-run .actbar, body.rot-ccw #view-run .actbar{ grid-area:act; font-size:22px; line-height:1.5; align-self:start; }
-  body.rot-cw #view-run .actbar .act-next, body.rot-ccw #view-run .actbar .act-next{ font-size:17px; }
-  body.rot-cw #view-run .stage, body.rot-ccw #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; gap:10px; justify-content:center; }
-  body.rot-cw #view-run .s-cur, body.rot-ccw #view-run .s-cur{ font-size:calc(var(--fs) * 1.4); line-height:1.35; }
+  body.rot-cw #view-run .topbar, body.rot-ccw #view-run .topbar{ grid-area:top; padding:6px 14px; }
+  body.rot-cw #view-run .topbar .where, body.rot-ccw #view-run .topbar .where{ display:flex; align-items:baseline; gap:8px; }
+  body.rot-cw #view-run .topbar .where .ptime, body.rot-ccw #view-run .topbar .where .ptime{ margin-top:0; }
+  body.rot-cw #view-run .topbar .clock, body.rot-ccw #view-run .topbar .clock{ font-size:18px; }
+  body.rot-cw #view-run .topbar2, body.rot-ccw #view-run .topbar2{ grid-area:top2; padding:6px 14px; }
+  body.rot-cw #view-run .topbar2 .vol-track, body.rot-ccw #view-run .topbar2 .vol-track{ display:none; }
+  body.rot-cw #view-run .segbar, body.rot-ccw #view-run .segbar{ grid-area:seg; margin:20px 14px 2px; width:auto; max-width:none; height:8px; }
+  body.rot-cw #view-run .seg-labels, body.rot-ccw #view-run .seg-labels{ display:none; }
+  body.rot-cw #view-run .actbar, body.rot-ccw #view-run .actbar{
+    grid-area:act; min-height:0; overflow-y:auto;
+    display:flex; flex-direction:column; padding:12px 18px;
+    font-size:24px; line-height:1.5;
+  }
+  body.rot-cw #view-run .actbar .act-label, body.rot-ccw #view-run .actbar .act-label{ display:block; font-size:13px; letter-spacing:2px; margin-bottom:4px; }
+  body.rot-cw #view-run #act-text, body.rot-ccw #view-run #act-text{ font-weight:700; }
+  body.rot-cw #view-run .actbar .act-next, body.rot-ccw #view-run .actbar .act-next{
+    flex:none; margin-top:8px; font-size:16px; line-height:1.4; color:var(--dim); opacity:1;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  body.rot-cw #view-run .stage, body.rot-ccw #view-run .stage{ grid-area:stage; min-height:0; height:100%; padding:10px 22px; gap:12px; justify-content:center; }
+  body.rot-cw #view-run .s-prev, body.rot-ccw #view-run .s-prev{ font-size:20px; }
+  body.rot-cw #view-run .s-next, body.rot-ccw #view-run .s-next{ font-size:22px; }
+  body.rot-cw #view-run .s-cur, body.rot-ccw #view-run .s-cur{ font-size:clamp(30px,7vw,64px); line-height:1.35; }
   body.rot-cw #view-run .s-prev:empty, body.rot-cw #view-run .s-next:empty,
   body.rot-ccw #view-run .s-prev:empty, body.rot-ccw #view-run .s-next:empty{ display:none; min-height:0; }
-  body.rot-cw #view-run .segbar, body.rot-ccw #view-run .segbar{ grid-area:seg; margin:22px 14px 0; width:auto; max-width:none; }
-  body.rot-cw #view-run .seg-labels, body.rot-ccw #view-run .seg-labels{ grid-area:seglab; margin:20px 14px 0; width:auto; max-width:none; }
-  body.rot-cw #view-run .controls, body.rot-ccw #view-run .controls{ grid-area:ctl; flex-wrap:wrap; margin:0; width:auto; max-width:none; }
-  body.rot-cw #view-run .controls .btn, body.rot-ccw #view-run .controls .btn{ flex:1 1 30%; }
+  body.rot-cw #view-run .controls, body.rot-ccw #view-run .controls{ grid-area:ctl; margin:0; width:auto; max-width:none; padding:8px 12px; }
+  body.rot-cw #view-run .controls .btn, body.rot-ccw #view-run .controls .btn{ min-height:44px; }
+  body.rot-cw #view-run .controls #btn-prev, body.rot-ccw #view-run .controls #btn-prev,
+  body.rot-cw #view-run .controls #btn-next, body.rot-ccw #view-run .controls #btn-next{ flex:1.2; }
+  body.rot-cw #view-run .controls #btn-pause, body.rot-ccw #view-run .controls #btn-pause{ flex:1.5; }
+  body.rot-cw #view-run .controls #btn-toc, body.rot-ccw #view-run .controls #btn-toc,
+  body.rot-cw #view-run .controls #btn-quick, body.rot-ccw #view-run .controls #btn-quick,
+  body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end{ flex:0 0 auto; font-size:13px; padding:10px 10px; }
+  body.rot-cw #view-run .controls #btn-end, body.rot-ccw #view-run .controls #btn-end{ display:inline-flex; }
+  body.rot-cw #view-run .controls #btn-redo, body.rot-ccw #view-run .controls #btn-redo,
+  body.rot-cw #view-run .controls #btn-settings, body.rot-ccw #view-run .controls #btn-settings{ display:none; }
 </style>
 </head>
 <body>
@@ -407,6 +450,7 @@
     <button class="btn" id="btn-redo" type="button">本块重来</button>
     <button class="btn" id="btn-toc" type="button">目录</button>
     <button class="btn" id="btn-quick" type="button">速查</button>
+    <button class="btn land-only" id="btn-end" type="button">结束</button>
     <button class="btn" id="btn-settings" type="button">设置</button>
   </div>
 </main>
@@ -777,6 +821,45 @@ function renderSentence(){
   renderCurrentHighlight(null);
   updateSegbar();
   if(partEntry[s.part]===null) partEntry[s.part]=elapsedSec();
+  fitRunText();
+}
+/* 横屏/旋转模式字号自适应：当前句与操作正文放不下时逐步缩小，绝不溢出裁切。
+   只在渲染与窗口 resize 时调用，不进开始流程。 */
+function fitRunText(){
+  try{
+    if(!inRun) return;
+    var land=document.body.classList.contains("rot-cw")||document.body.classList.contains("rot-ccw")||(window.matchMedia&&matchMedia("(orientation: landscape)").matches);
+    var curEl=$("s-cur"), stageEl=$("stage"), actEl=$("act-text"), barEl=$("actbar");
+    if(!land){
+      if(curEl) curEl.style.fontSize="";
+      if(actEl) actEl.style.fontSize="";
+      return;
+    }
+    if(stageEl&&curEl&&stageEl.clientHeight>0){
+      curEl.style.fontSize="";
+      var used=0;
+      ["s-prev","s-next"].forEach(function(id){
+        var el=$(id);
+        if(el&&el.offsetParent!==null) used+=el.offsetHeight;
+      });
+      var prog=stageEl.querySelector(".s-progress");
+      if(prog) used+=prog.offsetHeight;
+      var maxH=Math.max(50, stageEl.clientHeight-used-56);
+      var size=parseFloat(window.getComputedStyle(curEl).fontSize)||40;
+      var guard=0;
+      while(curEl.scrollHeight>maxH&&size>26&&guard<30){
+        size-=2; curEl.style.fontSize=size+"px"; guard++;
+      }
+    }
+    if(barEl&&actEl&&barEl.clientHeight>0){
+      actEl.style.fontSize="";
+      var asz=parseFloat(window.getComputedStyle(actEl).fontSize)||24;
+      var g2=0;
+      while(barEl.scrollHeight>barEl.clientHeight+1&&asz>18&&g2<10){
+        asz-=2; actEl.style.fontSize=asz+"px"; g2++;
+      }
+    }
+  }catch(e){}
 }
 function renderCurrentHighlight(hitSet){
   const s=FLAT[cur]; if(!s) return;
@@ -1240,6 +1323,8 @@ $("btn-quit").addEventListener("click",()=>{
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   showView("view-start");
 });
+$("btn-end").addEventListener("click",()=>{ $("btn-quit").click(); });
+window.addEventListener("resize",()=>fitRunText());
 $("btn-again").addEventListener("click",()=>startCountdown(()=>beginRun(true)));
 $("btn-home").addEventListener("click",()=>showView("view-start"));
 
