@@ -2,43 +2,39 @@
 <html lang="zh-CN">
 <head>
 <script>
-
-(function(){
-  var cache={};
-  var origFetch=window.fetch.bind(window);
-  function isPart(u){return /\.b64\.\d+$/.test(u);}
-  function needs(u){return /assets\/(ort\/[^?]+\.wasm|models\/[^?]+\.(onnx|json))$/.test(u) && !isPart(u);}
-  async function assemble(u){
-    if(cache[u]) return cache[u].slice(0);
-    var chunks=[], total=0;
-    for(var i=0;;i++){
-      var r=await origFetch(u+'.b64.'+i);
-      if(!r.ok) break;
-      var t=await r.text();
-      var bin=atob(t.trim());
-      var arr=new Uint8Array(bin.length);
-      for(var j=0;j<bin.length;j++) arr[j]=bin.charCodeAt(j);
-      chunks.push(arr); total+=arr.length;
-    }
-    if(!chunks.length) return null;
-    var out=new Uint8Array(total), off=0;
-    chunks.forEach(function(c){out.set(c,off);off+=c.length;});
-    cache[u]=out;
-    return out.slice(0);
+// On-device ASR worker: Whisper via transformers.js, off the main thread.
+const cache = {};
+const origFetch = window.fetch.bind(self);
+function isPart(u){ return /\.b64\.\d+$/.test(u); }
+function needs(u){ return /assets\/ort\/[^?]+\.wasm$/.test(u) && !isPart(u); }
+async function assemble(u){
+  if (cache[u]) return cache[u].slice(0);
+  const chunks = []; let total = 0;
+  for (let i = 0;; i++){
+    const r = await origFetch(u + '.b64.' + i);
+    if (!r.ok) break;
+    const t = await r.text();
+    const bin = atob(t.trim());
+    const arr = new Uint8Array(bin.length);
+    for (let j = 0; j < bin.length; j++) arr[j] = bin.charCodeAt(j);
+    chunks.push(arr); total += arr.length;
   }
-  window.fetch=async function(input, init){
-    var u = typeof input==='string'? input : (input&&input.url)||'';
-    var path = u.split('?')[0];
-    if(needs(path)){
-      var bytes=await assemble(path);
-      if(bytes){
-        var ct = path.endsWith('.wasm')? 'application/wasm' : (path.endsWith('.json')? 'application/json':'application/octet-stream');
-        return new Response(bytes,{status:200,headers:{'Content-Type':ct,'Content-Length':String(bytes.length)}});
-      }
-    }
-    return origFetch(input, init);
-  };
-})();
+  if (!chunks.length) return null;
+  const out = new Uint8Array(total); let off = 0;
+  chunks.forEach(c => { out.set(c, off); off += c.length; });
+  cache[u] = out;
+  return out.slice(0);
+}
+window.fetch = async function(input, init){
+  const u = typeof input === 'string' ? input : (input && input.url) || '';
+  const path = u.split('?')[0];
+  if (needs(path)){
+    const bytes = await assemble(path);
+    if (bytes) return new Response(bytes, { status: 200, headers: { 'Content-Type': 'application/wasm', 'Content-Length': String(bytes.length) } });
+  }
+  return origFetch(input, init);
+};
+
 </script>
 
 <meta charset="utf-8" />
@@ -176,6 +172,11 @@
   .topbar2 .vol-track{ max-width:110px; height:7px; }
   .topbar2 .listening{ color:var(--green); font-weight:700; }
   .topbar2 .listening.off{ color:var(--faint); font-weight:400; }
+  .topbar2 #tb-heard{
+    color:var(--accent); font-weight:700; white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis; max-width:38vw; opacity:0; transition:opacity .3s;
+  }
+  .topbar2 #tb-heard.on{ opacity:1; }
 
   .actbar{
     flex:none; padding:12px 16px; background:rgba(255,180,84,.07);
@@ -474,6 +475,7 @@
   <div class="topbar2">
     <span id="tb-mode">智能跟读</span>
     <span class="listening off" id="tb-listen">未聆听</span>
+    <span id="tb-heard"></span>
     <div class="vol-track"><div class="vol-fill" id="vol-run"></div></div>
     <span class="mono" id="tb-count" style="margin-left:auto">1 / 1</span>
   </div>
@@ -552,16 +554,21 @@
   <div class="set-row">
     <div class="lab">识别测试</div>
     <button class="btn small" id="btn-asr-test" type="button">测试识别</button>
+    <div class="rowflex" style="margin-top:12px">
+      <span style="font-size:12px;color:var(--dim);flex:none">实时音量</span>
+      <div class="vol-track"><div class="vol-fill" id="vol-set"></div></div>
+      <span style="font-size:12px;color:var(--dim);flex:none">说话时条要动</span>
+    </div>
     <div id="asr-test-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7"></div>
     <div style="font-size:12px;color:var(--dim);margin-top:6px;line-height:1.5">点「测试识别」后随便说一句话，这里会显示接口、最近错误和识别到的文字，出问题截图发我看。</div>
   </div>
   <div class="set-row">
     <div class="lab">端侧识别</div>
     <div class="rowflex">
-      <button class="btn small" id="btn-ondevice" type="button">启用端侧识别（加载约80MB，仅一次）</button>
+      <button class="btn small" id="btn-ondevice" type="button">端侧识别：自动加载中…</button>
       <button class="btn small ghost" id="btn-ondevice-off" type="button" style="display:none">关闭端侧</button>
     </div>
-    <div id="ondevice-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7">在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务。引擎与模型都从页面同目录加载，首次启用约 80MB，只加载一次，之后从缓存秒开。</div>
+    <div id="ondevice-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7">在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务。页面打开后自动在后台加载（约 80MB，只下载一次，之后走缓存），加载完成自动接管跟读。</div>
   </div>
   <div class="set-row">
     <div class="lab">自动滚动语速</div>
@@ -1033,7 +1040,7 @@ let vadAboveStart=0, vadSpeaking=false, vadSpeakStart=0, vadSilenceStart=0, vadS
 function vadReset(){
   vadAboveStart=0; vadSpeaking=false; vadSpeakStart=0; vadSilenceStart=0; vadSpokeEnough=false;
 }
-function speechThreshold(){ return Math.max(0.015,(noiseFloor||0.008)*2.6); }
+function speechThreshold(){ return Math.max(0.008,(noiseFloor||0.008)*2.5); }   /* 自适应噪声底×2.5，下限 RMS 0.008：轻声、稍远也能判说话 */
 
 async function startMic(){
   if(micStream||micStarting) return true;
@@ -1050,6 +1057,10 @@ async function startMic(){
   try{
     const AC=window.AudioContext||window.webkitAudioContext;
     audioCtx=new AC();
+    /* 显式 resume：ctx 停在 suspended 时 ScriptProcessor 回调永不触发、缓冲永远是空的，
+       表现就是「识别不到声音」。建完立刻唤醒，开始彩排点击里还会再唤醒一次。 */
+    if(audioCtx.state==="suspended"){ try{ const rp=audioCtx.resume(); if(rp&&rp.catch) rp.catch(()=>{}); }catch(e){} }
+    sigStartAt=performance.now(); sigLastPeakAt=sigStartAt;
     const src=audioCtx.createMediaStreamSource(micStream);
     analyser=audioCtx.createAnalyser(); analyser.fftSize=2048;
     src.connect(analyser);
@@ -1088,7 +1099,7 @@ function micTick(now){
   /* 噪声底标定：启动后前 800ms 的 RMS 中位数 */
   if(noiseFloor===null&&calibStart){
     calibSamples.push(curRMS);
-    if(now-calibStart>=800){
+    if(now-calibStart>=1000){
       const arr=calibSamples.slice().sort((a,b)=>a-b);
       noiseFloor=arr[Math.floor(arr.length/2)]||0.008;
     }
@@ -1096,6 +1107,7 @@ function micTick(now){
   const vol=clamp(curRMS*3.2,0,1)*100;
   $("vol-start").style.width=vol+"%";
   $("vol-run").style.width=vol+"%";
+  const vset=$("vol-set"); if(vset) vset.style.width=vol+"%";
   ondevVadTick(now);
   /* VAD */
   if(!inRun||paused||finished) return;
@@ -1193,6 +1205,7 @@ function degradeASR(){
   if(asrDegraded) return;
   asrDegraded=true;
   stopASR();
+  maybeActivateOndev();   /* 云端一降级，端侧若已就绪立刻接管，不留空窗 */
   updateModeLabel();
   if(inRun) toast("语音识别暂时不可用，已切换停顿跳句，会自动重试");
   scheduleAsrRetry();
@@ -1207,6 +1220,7 @@ function recoverASR(){
 }
 function startASR(isRetry){
   if(!asrSupported()||recogRunning) return;
+  if(ondevState==="active") return;   /* 端侧已接管：云端不再并行启动 */
   if(prefs.mode!=="smart") return;
   if(asrDegraded&&!isRetry) return;   /* 降级期间只许定时重试启动 */
   try{
@@ -1223,7 +1237,6 @@ function startASR(isRetry){
       if(heard) lastAsrText=heard;
       renderAsrTestInfo();
       recoverASR();   /* 任何一次识别结果：恢复智能跟读并清零计数 */
-      if(ondevState==="active"){ ondevState="ready"; odBusy=false; updateOndevUI(); updateModeLabel(); }   /* 云端恢复优先云端，端侧停推理省电 */
       if(asrFinalBuf.length>8000){
         const cut=asrFinalBuf.length-4000;
         asrFinalBuf=asrFinalBuf.slice(cut);
@@ -1266,11 +1279,24 @@ function stopASR(){
 /* 设置面板「识别测试」信息（接口 / 最近错误 / 最近识别文本） */
 function renderAsrTestInfo(){
   const el=$("asr-test-info"); if(!el) return;
+  const sentTxt=odLastSentAt?((Math.max(0,(performance.now()-odLastSentAt)/1000)).toFixed(1)+" 秒前"):"（还没送过）";
+  const sigTxt=!micStream?"未开启":(micNoSignal()?"无信号（麦克风没在出声：可能被静音或音频采集没跑起来）":"正常");
   el.innerHTML=
     "接口："+(asrSupported()?"存在（SpeechRecognition 可用）":"不存在（两个接口都没有）")+"<br>"+
     "最近错误："+esc(lastAsrError)+"<br>"+
     "最近识别："+(lastAsrText?esc(lastAsrText):"（暂无）")+"<br>"+
+    "上次送识别："+sentTxt+"<br>"+
+    "麦克风信号："+sigTxt+"<br>"+
     "端侧识别："+esc(ondevState)+(ondevErr?("<br>端侧错误："+(ondevStage?("【"+esc(ondevStage)+"】"):"")+esc(ondevErr)):"");
+}
+/* 识别结果回来时在顶栏短暂提示「听到：…」，一眼区分没听到 / 听错 / 没匹配上 */
+let heardTimer=null;
+function showHeard(txt){
+  const el=$("tb-heard"); if(!el||!txt) return;
+  el.textContent="听到："+txt.slice(0,14);
+  el.classList.add("on");
+  clearTimeout(heardTimer);
+  heardTimer=setTimeout(()=>el.classList.remove("on"),2600);
 }
 function matchASR(effText){
   const s=FLAT[cur];
@@ -1325,8 +1351,13 @@ const RB_CAP=16000*12;
 const ringBuf=new Float32Array(RB_CAP);
 let ringCount=0, totalWritten=0, sentenceStartAbs=0;
 let rsPending=new Float32Array(0), rsPhase=0;
+/* 麦克风信号监测：最近一次「有声」采集块的时刻，用来判定麦克风无信号 */
+let sigStartAt=0, sigLastPeakAt=0, wdStalled=false;
 function pushAudio(input, srcRate){
   if(!input||!input.length||!srcRate) return;
+  let peak=0;
+  for(let i=0;i<input.length;i++){ const a=Math.abs(input[i]); if(a>peak) peak=a; }
+  if(peak>0.004) sigLastPeakAt=performance.now();
   const merged=new Float32Array(rsPending.length+input.length);
   merged.set(rsPending); merged.set(input, rsPending.length);
   const step=srcRate/16000;
@@ -1341,6 +1372,23 @@ function pushAudio(input, srcRate){
   const consumed=Math.floor(pos);
   rsPending=merged.slice(consumed);
   rsPhase=pos-consumed;
+}
+/* 最近 sec 秒音频的 RMS（读环形缓冲，不复制） */
+function recentRMS(sec){
+  const n=Math.min(ringCount, Math.floor(16000*sec));
+  if(n<=0) return 0;
+  let sum=0;
+  const start=totalWritten-n;
+  for(let i=0;i<n;i++){ const v=ringBuf[(start+i)%RB_CAP]; sum+=v*v; }
+  return Math.sqrt(sum/n);
+}
+/* 麦克风无信号：采集回调停转（ctx 挂起被看门狗标记），或 3 秒没有任何有声采集块 */
+function micNoSignal(){
+  if(!micStream) return false;
+  const now=performance.now();
+  if(now-sigStartAt<3000) return false;
+  if(wdStalled) return true;
+  return now-sigLastPeakAt>3000;
 }
 function getSentenceAudio(){
   /* 本句开始以来的音频，最长取最近 6 秒；不足 0.5 秒不推理 */
@@ -1377,13 +1425,13 @@ function updateOndevUI(pct){
     b.textContent="端侧识别加载失败，点此重试";
     if(info) info.textContent="最近错误："+(ondevErr?((ondevStage?("【"+ondevStage+"】"):"")+ondevErr):"未知错误");
   }else{
-    b.disabled=false;
-    b.textContent="启用端侧识别（加载约80MB，仅一次）";
-    if(info) info.textContent="在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务。引擎同源加载，模型从国内镜像下载，首次启用约 80MB，只下载一次，之后从缓存秒开。";
+    b.disabled=true;
+    b.textContent="端侧识别：自动加载中…";
+    if(info) info.textContent="页面打开后自动在后台加载 Whisper 模型（约 80MB，只下载一次，之后走缓存），不影响开始彩排；加载完成自动接管跟读，不用手动启用。";
   }
 }
 
-/* ---- Worker 推理：引擎加载与模型初始化都在 assets/asr-worker.js 里完成，
+/* ---- Worker 推理：引擎加载与模型初始化都在 data:application/javascript;base64,Ly8gT24tZGV2aWNlIEFTUiB3b3JrZXI6IFdoaXNwZXIgdmlhIHRyYW5zZm9ybWVycy5qcywgb2ZmIHRoZSBtYWluIHRocmVhZC4KY29uc3QgY2FjaGUgPSB7fTsKY29uc3Qgb3JpZ0ZldGNoID0gc2VsZi5mZXRjaC5iaW5kKHNlbGYpOwpmdW5jdGlvbiBpc1BhcnQodSl7IHJldHVybiAvXC5iNjRcLlxkKyQvLnRlc3QodSk7IH0KZnVuY3Rpb24gbmVlZHModSl7IHJldHVybiAvYXNzZXRzXC9vcnRcL1teP10rXC53YXNtJC8udGVzdCh1KSAmJiAhaXNQYXJ0KHUpOyB9CmFzeW5jIGZ1bmN0aW9uIGFzc2VtYmxlKHUpewogIGlmIChjYWNoZVt1XSkgcmV0dXJuIGNhY2hlW3VdLnNsaWNlKDApOwogIGNvbnN0IGNodW5rcyA9IFtdOyBsZXQgdG90YWwgPSAwOwogIGZvciAobGV0IGkgPSAwOzsgaSsrKXsKICAgIGNvbnN0IHIgPSBhd2FpdCBvcmlnRmV0Y2godSArICcuYjY0LicgKyBpKTsKICAgIGlmICghci5vaykgYnJlYWs7CiAgICBjb25zdCB0ID0gYXdhaXQgci50ZXh0KCk7CiAgICBjb25zdCBiaW4gPSBhdG9iKHQudHJpbSgpKTsKICAgIGNvbnN0IGFyciA9IG5ldyBVaW50OEFycmF5KGJpbi5sZW5ndGgpOwogICAgZm9yIChsZXQgaiA9IDA7IGogPCBiaW4ubGVuZ3RoOyBqKyspIGFycltqXSA9IGJpbi5jaGFyQ29kZUF0KGopOwogICAgY2h1bmtzLnB1c2goYXJyKTsgdG90YWwgKz0gYXJyLmxlbmd0aDsKICB9CiAgaWYgKCFjaHVua3MubGVuZ3RoKSByZXR1cm4gbnVsbDsKICBjb25zdCBvdXQgPSBuZXcgVWludDhBcnJheSh0b3RhbCk7IGxldCBvZmYgPSAwOwogIGNodW5rcy5mb3JFYWNoKGMgPT4geyBvdXQuc2V0KGMsIG9mZik7IG9mZiArPSBjLmxlbmd0aDsgfSk7CiAgY2FjaGVbdV0gPSBvdXQ7CiAgcmV0dXJuIG91dC5zbGljZSgwKTsKfQpzZWxmLmZldGNoID0gYXN5bmMgZnVuY3Rpb24oaW5wdXQsIGluaXQpewogIGNvbnN0IHUgPSB0eXBlb2YgaW5wdXQgPT09ICdzdHJpbmcnID8gaW5wdXQgOiAoaW5wdXQgJiYgaW5wdXQudXJsKSB8fCAnJzsKICBjb25zdCBwYXRoID0gdS5zcGxpdCgnPycpWzBdOwogIGlmIChuZWVkcyhwYXRoKSl7CiAgICBjb25zdCBieXRlcyA9IGF3YWl0IGFzc2VtYmxlKHBhdGgpOwogICAgaWYgKGJ5dGVzKSByZXR1cm4gbmV3IFJlc3BvbnNlKGJ5dGVzLCB7IHN0YXR1czogMjAwLCBoZWFkZXJzOiB7ICdDb250ZW50LVR5cGUnOiAnYXBwbGljYXRpb24vd2FzbScsICdDb250ZW50LUxlbmd0aCc6IFN0cmluZyhieXRlcy5sZW5ndGgpIH0gfSk7CiAgfQogIHJldHVybiBvcmlnRmV0Y2goaW5wdXQsIGluaXQpOwp9OwoKbGV0IHRyYW5zY3JpYmVyID0gbnVsbDsKbGV0IGJ1c3kgPSBmYWxzZTsKCmFzeW5jIGZ1bmN0aW9uIGluaXQoKXsKICBjb25zdCBUID0gYXdhaXQgaW1wb3J0KCcuL3RyYW5zZm9ybWVycy5taW4uanMnKTsKICBjb25zdCBwaXBlbGluZSA9IFQucGlwZWxpbmUgfHwgKFQuZGVmYXVsdCAmJiBULmRlZmF1bHQucGlwZWxpbmUpOwogIGNvbnN0IGVudiA9IFQuZW52IHx8IChULmRlZmF1bHQgJiYgVC5kZWZhdWx0LmVudik7CiAgaWYgKHR5cGVvZiBwaXBlbGluZSAhPT0gJ2Z1bmN0aW9uJykgdGhyb3cgbmV3IEVycm9yKCd0cmFuc2Zvcm1lcnMgbW9kdWxlIG1pc3NpbmcgcGlwZWxpbmUnKTsKICBlbnYuYWxsb3dSZW1vdGVNb2RlbHMgPSB0cnVlOwogIGVudi5hbGxvd0xvY2FsTW9kZWxzID0gZmFsc2U7CiAgZW52LnVzZUJyb3dzZXJDYWNoZSA9IHRydWU7CiAgY29uc3QgT1JUX0JBU0UgPSAnaHR0cHM6Ly96aDBoZWxsby5naXRodWIuaW8vZ2VzdHVyZS1jaHJpc3RtYXMtdHJlZS90ZWxlcHJvbXB0ZXIvYXNzZXRzL29ydC8nOwogIGVudi5iYWNrZW5kcy5vbm54Lndhc20ud2FzbVBhdGhzID0gewogICAgJ29ydC13YXNtLXNpbWQud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLXNpbWQud2FzbScsCiAgICAnb3J0LXdhc20ud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLndhc20nLAogICAgJ29ydC13YXNtLXNpbWQtdGhyZWFkZWQud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLXNpbWQud2FzbScsCiAgICAnb3J0LXdhc20tdGhyZWFkZWQud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLndhc20nCiAgfTsKICBlbnYuYmFja2VuZHMub25ueC53YXNtLm51bVRocmVhZHMgPSAxOwogIGVudi5iYWNrZW5kcy5vbm54Lndhc20ucHJveHkgPSBmYWxzZTsKICBjb25zdCBwcm9ncmVzcyA9IChwKSA9PiB7CiAgICBpZiAocCAmJiBwLnN0YXR1cyA9PT0gJ3Byb2dyZXNzJyAmJiB0eXBlb2YgcC5wcm9ncmVzcyA9PT0gJ251bWJlcicpewogICAgICBzZWxmLnBvc3RNZXNzYWdlKHsgdHlwZTogJ3Byb2dyZXNzJywgcGN0OiBNYXRoLnJvdW5kKHAucHJvZ3Jlc3MpIH0pOwogICAgfQogIH07CiAgY29uc3QgaG9zdHMgPSBbJ2h0dHBzOi8vaGYtbWlycm9yLmNvbScsICdodHRwczovL2h1Z2dpbmdmYWNlLmNvJ107CiAgbGV0IGxhc3RFcnIgPSBudWxsOwogIGZvciAobGV0IGF0dGVtcHQgPSAwOyBhdHRlbXB0IDwgMiAmJiAhdHJhbnNjcmliZXI7IGF0dGVtcHQrKyl7CiAgICBmb3IgKGNvbnN0IGhvc3Qgb2YgaG9zdHMpewogICAgICBlbnYucmVtb3RlSG9zdCA9IGhvc3Q7CiAgICAgIHRyeSB7CiAgICAgICAgdHJhbnNjcmliZXIgPSBhd2FpdCBwaXBlbGluZSgnYXV0b21hdGljLXNwZWVjaC1yZWNvZ25pdGlvbicsICdYZW5vdmEvd2hpc3Blci1iYXNlJywgeyBxdWFudGl6ZWQ6IHRydWUsIHByb2dyZXNzX2NhbGxiYWNrOiBwcm9ncmVzcyB9KTsKICAgICAgICBsYXN0RXJyID0gbnVsbDsKICAgICAgICBicmVhazsKICAgICAgfSBjYXRjaCAoZSl7IGxhc3RFcnIgPSBlOyB0cmFuc2NyaWJlciA9IG51bGw7IH0KICAgIH0KICAgIGlmICghdHJhbnNjcmliZXIgJiYgYXR0ZW1wdCA9PT0gMCl7CiAgICAgIC8vIFBvaXNvbmVkIGNhY2hlIHJlY292ZXJ5OiBjbGVhciB0cmFuc2Zvcm1lcnMgY2FjaGUgYW5kIHJldHJ5IG9uY2UuCiAgICAgIHRyeSB7IGlmIChzZWxmLmNhY2hlcykgYXdhaXQgc2VsZi5jYWNoZXMuZGVsZXRlKCd0cmFuc2Zvcm1lcnMtY2FjaGUnKTsgfSBjYXRjaCAoZSl7fQogICAgfQogIH0KICBpZiAoIXRyYW5zY3JpYmVyKXsKICAgIGxldCBkaWFnID0gJyc7CiAgICBmb3IgKGNvbnN0IGggb2YgWydodHRwczovL2hmLW1pcnJvci5jb20nLCAnaHR0cHM6Ly9odWdnaW5nZmFjZS5jbyddKXsKICAgICAgdHJ5IHsKICAgICAgICBjb25zdCByID0gYXdhaXQgb3JpZ0ZldGNoKGggKyAnL1hlbm92YS93aGlzcGVyLWJhc2UvcmVzb2x2ZS9tYWluL2NvbmZpZy5qc29uJyk7CiAgICAgICAgY29uc3QgaiA9IGF3YWl0IHIuanNvbigpOwogICAgICAgIGRpYWcgKz0gJyBbJyArIGguc3BsaXQoJy8vJylbMV0gKyAnIHR5cGU9JyArIGoubW9kZWxfdHlwZSArICcgYXJjaD0nICsgSlNPTi5zdHJpbmdpZnkoai5hcmNoaXRlY3R1cmVzKSArICddJzsKICAgICAgfSBjYXRjaCAoZSl7IGRpYWcgKz0gJyBbJyArIGguc3BsaXQoJy8vJylbMV0gKyAnIGZhaWxdJzsgfQogICAgfQogICAgdHJ5IHsKICAgICAgY29uc3QgdyA9IGF3YWl0IHNlbGYuZmV0Y2goJ2h0dHBzOi8vemgwaGVsbG8uZ2l0aHViLmlvL2dlc3R1cmUtY2hyaXN0bWFzLXRyZWUvdGVsZXByb21wdGVyL2Fzc2V0cy9vcnQvb3J0LXdhc20tc2ltZC53YXNtJyk7CiAgICAgIGNvbnN0IGJ1ZiA9IGF3YWl0IHcuYXJyYXlCdWZmZXIoKTsKICAgICAgZGlhZyArPSAnIFt3YXNtICcgKyB3LnN0YXR1cyArICcgJyArIGJ1Zi5ieXRlTGVuZ3RoICsgJ0JdJzsKICAgIH0gY2F0Y2ggKGUpeyBkaWFnICs9ICcgW3dhc20gZmFpbF0nOyB9CiAgICB0aHJvdyBuZXcgRXJyb3IoU3RyaW5nKGxhc3RFcnIgJiYgbGFzdEVyci5tZXNzYWdlIHx8IGxhc3RFcnIpICsgZGlhZyk7CiAgfQogIHNlbGYucG9zdE1lc3NhZ2UoeyB0eXBlOiAncmVhZHknIH0pOwp9CgpzZWxmLm9ubWVzc2FnZSA9IGFzeW5jIChlKSA9PiB7CiAgY29uc3QgbSA9IGUuZGF0YSB8fCB7fTsKICBpZiAobS50eXBlID09PSAnaW5pdCcpewogICAgdHJ5IHsgYXdhaXQgaW5pdCgpOyB9CiAgICBjYXRjaCAoZXJyKXsgc2VsZi5wb3N0TWVzc2FnZSh7IHR5cGU6ICdlcnJvcicsIHN0YWdlOiAn5qih5Z6L5Yqg6L29JywgbWVzc2FnZTogU3RyaW5nKGVyciAmJiBlcnIubWVzc2FnZSB8fCBlcnIpLnNsaWNlKDAsIDIwMCkgfSk7IH0KICAgIHJldHVybjsKICB9CiAgaWYgKG0udHlwZSA9PT0gJ2F1ZGlvJyl7CiAgICBpZiAoIXRyYW5zY3JpYmVyIHx8IGJ1c3kpIHJldHVybjsKICAgIGJ1c3kgPSB0cnVlOwogICAgdHJ5IHsKICAgICAgY29uc3Qgb3V0ID0gYXdhaXQgdHJhbnNjcmliZXIobS5hdWRpbywgeyBsYW5ndWFnZTogJ2NoaW5lc2UnLCB0YXNrOiAndHJhbnNjcmliZScgfSk7CiAgICAgIHNlbGYucG9zdE1lc3NhZ2UoeyB0eXBlOiAncmVzdWx0JywgaWQ6IG0uaWQsIHRleHQ6IChvdXQgJiYgb3V0LnRleHQpIHx8ICcnIH0pOwogICAgfSBjYXRjaCAoZXJyKXsKICAgICAgc2VsZi5wb3N0TWVzc2FnZSh7IHR5cGU6ICdlcnJvcicsIHN0YWdlOiAn5o6o55CGJywgbWVzc2FnZTogU3RyaW5nKGVyciAmJiBlcnIubWVzc2FnZSB8fCBlcnIpLnNsaWNlKDAsIDIwMCkgfSk7CiAgICB9IGZpbmFsbHkgeyBidXN5ID0gZmFsc2U7IH0KICB9Cn07Cg== 里完成，
        主线程只按协议收发消息，绝不在主线程跑推理 ---- */
 function ondevFail(stage,e){
   if(odInitTimer){ clearTimeout(odInitTimer); odInitTimer=null; }
@@ -1400,7 +1448,7 @@ function loadOndevice(auto){
   ondevState="loading"; ondevErr=""; ondevStage="引擎加载"; ondevInferErrs=0; updateOndevUI(0);
   let w=null;
   try{
-    w=new Worker("assets/asr-worker.js?v=4",{type:"module"});
+    w=new Worker("data:application/javascript;base64,Ly8gT24tZGV2aWNlIEFTUiB3b3JrZXI6IFdoaXNwZXIgdmlhIHRyYW5zZm9ybWVycy5qcywgb2ZmIHRoZSBtYWluIHRocmVhZC4KY29uc3QgY2FjaGUgPSB7fTsKY29uc3Qgb3JpZ0ZldGNoID0gc2VsZi5mZXRjaC5iaW5kKHNlbGYpOwpmdW5jdGlvbiBpc1BhcnQodSl7IHJldHVybiAvXC5iNjRcLlxkKyQvLnRlc3QodSk7IH0KZnVuY3Rpb24gbmVlZHModSl7IHJldHVybiAvYXNzZXRzXC9vcnRcL1teP10rXC53YXNtJC8udGVzdCh1KSAmJiAhaXNQYXJ0KHUpOyB9CmFzeW5jIGZ1bmN0aW9uIGFzc2VtYmxlKHUpewogIGlmIChjYWNoZVt1XSkgcmV0dXJuIGNhY2hlW3VdLnNsaWNlKDApOwogIGNvbnN0IGNodW5rcyA9IFtdOyBsZXQgdG90YWwgPSAwOwogIGZvciAobGV0IGkgPSAwOzsgaSsrKXsKICAgIGNvbnN0IHIgPSBhd2FpdCBvcmlnRmV0Y2godSArICcuYjY0LicgKyBpKTsKICAgIGlmICghci5vaykgYnJlYWs7CiAgICBjb25zdCB0ID0gYXdhaXQgci50ZXh0KCk7CiAgICBjb25zdCBiaW4gPSBhdG9iKHQudHJpbSgpKTsKICAgIGNvbnN0IGFyciA9IG5ldyBVaW50OEFycmF5KGJpbi5sZW5ndGgpOwogICAgZm9yIChsZXQgaiA9IDA7IGogPCBiaW4ubGVuZ3RoOyBqKyspIGFycltqXSA9IGJpbi5jaGFyQ29kZUF0KGopOwogICAgY2h1bmtzLnB1c2goYXJyKTsgdG90YWwgKz0gYXJyLmxlbmd0aDsKICB9CiAgaWYgKCFjaHVua3MubGVuZ3RoKSByZXR1cm4gbnVsbDsKICBjb25zdCBvdXQgPSBuZXcgVWludDhBcnJheSh0b3RhbCk7IGxldCBvZmYgPSAwOwogIGNodW5rcy5mb3JFYWNoKGMgPT4geyBvdXQuc2V0KGMsIG9mZik7IG9mZiArPSBjLmxlbmd0aDsgfSk7CiAgY2FjaGVbdV0gPSBvdXQ7CiAgcmV0dXJuIG91dC5zbGljZSgwKTsKfQpzZWxmLmZldGNoID0gYXN5bmMgZnVuY3Rpb24oaW5wdXQsIGluaXQpewogIGNvbnN0IHUgPSB0eXBlb2YgaW5wdXQgPT09ICdzdHJpbmcnID8gaW5wdXQgOiAoaW5wdXQgJiYgaW5wdXQudXJsKSB8fCAnJzsKICBjb25zdCBwYXRoID0gdS5zcGxpdCgnPycpWzBdOwogIGlmIChuZWVkcyhwYXRoKSl7CiAgICBjb25zdCBieXRlcyA9IGF3YWl0IGFzc2VtYmxlKHBhdGgpOwogICAgaWYgKGJ5dGVzKSByZXR1cm4gbmV3IFJlc3BvbnNlKGJ5dGVzLCB7IHN0YXR1czogMjAwLCBoZWFkZXJzOiB7ICdDb250ZW50LVR5cGUnOiAnYXBwbGljYXRpb24vd2FzbScsICdDb250ZW50LUxlbmd0aCc6IFN0cmluZyhieXRlcy5sZW5ndGgpIH0gfSk7CiAgfQogIHJldHVybiBvcmlnRmV0Y2goaW5wdXQsIGluaXQpOwp9OwoKbGV0IHRyYW5zY3JpYmVyID0gbnVsbDsKbGV0IGJ1c3kgPSBmYWxzZTsKCmFzeW5jIGZ1bmN0aW9uIGluaXQoKXsKICBjb25zdCBUID0gYXdhaXQgaW1wb3J0KCcuL3RyYW5zZm9ybWVycy5taW4uanMnKTsKICBjb25zdCBwaXBlbGluZSA9IFQucGlwZWxpbmUgfHwgKFQuZGVmYXVsdCAmJiBULmRlZmF1bHQucGlwZWxpbmUpOwogIGNvbnN0IGVudiA9IFQuZW52IHx8IChULmRlZmF1bHQgJiYgVC5kZWZhdWx0LmVudik7CiAgaWYgKHR5cGVvZiBwaXBlbGluZSAhPT0gJ2Z1bmN0aW9uJykgdGhyb3cgbmV3IEVycm9yKCd0cmFuc2Zvcm1lcnMgbW9kdWxlIG1pc3NpbmcgcGlwZWxpbmUnKTsKICBlbnYuYWxsb3dSZW1vdGVNb2RlbHMgPSB0cnVlOwogIGVudi5hbGxvd0xvY2FsTW9kZWxzID0gZmFsc2U7CiAgZW52LnVzZUJyb3dzZXJDYWNoZSA9IHRydWU7CiAgY29uc3QgT1JUX0JBU0UgPSAnaHR0cHM6Ly96aDBoZWxsby5naXRodWIuaW8vZ2VzdHVyZS1jaHJpc3RtYXMtdHJlZS90ZWxlcHJvbXB0ZXIvYXNzZXRzL29ydC8nOwogIGVudi5iYWNrZW5kcy5vbm54Lndhc20ud2FzbVBhdGhzID0gewogICAgJ29ydC13YXNtLXNpbWQud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLXNpbWQud2FzbScsCiAgICAnb3J0LXdhc20ud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLndhc20nLAogICAgJ29ydC13YXNtLXNpbWQtdGhyZWFkZWQud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLXNpbWQud2FzbScsCiAgICAnb3J0LXdhc20tdGhyZWFkZWQud2FzbSc6IE9SVF9CQVNFICsgJ29ydC13YXNtLndhc20nCiAgfTsKICBlbnYuYmFja2VuZHMub25ueC53YXNtLm51bVRocmVhZHMgPSAxOwogIGVudi5iYWNrZW5kcy5vbm54Lndhc20ucHJveHkgPSBmYWxzZTsKICBjb25zdCBwcm9ncmVzcyA9IChwKSA9PiB7CiAgICBpZiAocCAmJiBwLnN0YXR1cyA9PT0gJ3Byb2dyZXNzJyAmJiB0eXBlb2YgcC5wcm9ncmVzcyA9PT0gJ251bWJlcicpewogICAgICBzZWxmLnBvc3RNZXNzYWdlKHsgdHlwZTogJ3Byb2dyZXNzJywgcGN0OiBNYXRoLnJvdW5kKHAucHJvZ3Jlc3MpIH0pOwogICAgfQogIH07CiAgY29uc3QgaG9zdHMgPSBbJ2h0dHBzOi8vaGYtbWlycm9yLmNvbScsICdodHRwczovL2h1Z2dpbmdmYWNlLmNvJ107CiAgbGV0IGxhc3RFcnIgPSBudWxsOwogIGZvciAobGV0IGF0dGVtcHQgPSAwOyBhdHRlbXB0IDwgMiAmJiAhdHJhbnNjcmliZXI7IGF0dGVtcHQrKyl7CiAgICBmb3IgKGNvbnN0IGhvc3Qgb2YgaG9zdHMpewogICAgICBlbnYucmVtb3RlSG9zdCA9IGhvc3Q7CiAgICAgIHRyeSB7CiAgICAgICAgdHJhbnNjcmliZXIgPSBhd2FpdCBwaXBlbGluZSgnYXV0b21hdGljLXNwZWVjaC1yZWNvZ25pdGlvbicsICdYZW5vdmEvd2hpc3Blci1iYXNlJywgeyBxdWFudGl6ZWQ6IHRydWUsIHByb2dyZXNzX2NhbGxiYWNrOiBwcm9ncmVzcyB9KTsKICAgICAgICBsYXN0RXJyID0gbnVsbDsKICAgICAgICBicmVhazsKICAgICAgfSBjYXRjaCAoZSl7IGxhc3RFcnIgPSBlOyB0cmFuc2NyaWJlciA9IG51bGw7IH0KICAgIH0KICAgIGlmICghdHJhbnNjcmliZXIgJiYgYXR0ZW1wdCA9PT0gMCl7CiAgICAgIC8vIFBvaXNvbmVkIGNhY2hlIHJlY292ZXJ5OiBjbGVhciB0cmFuc2Zvcm1lcnMgY2FjaGUgYW5kIHJldHJ5IG9uY2UuCiAgICAgIHRyeSB7IGlmIChzZWxmLmNhY2hlcykgYXdhaXQgc2VsZi5jYWNoZXMuZGVsZXRlKCd0cmFuc2Zvcm1lcnMtY2FjaGUnKTsgfSBjYXRjaCAoZSl7fQogICAgfQogIH0KICBpZiAoIXRyYW5zY3JpYmVyKXsKICAgIGxldCBkaWFnID0gJyc7CiAgICBmb3IgKGNvbnN0IGggb2YgWydodHRwczovL2hmLW1pcnJvci5jb20nLCAnaHR0cHM6Ly9odWdnaW5nZmFjZS5jbyddKXsKICAgICAgdHJ5IHsKICAgICAgICBjb25zdCByID0gYXdhaXQgb3JpZ0ZldGNoKGggKyAnL1hlbm92YS93aGlzcGVyLWJhc2UvcmVzb2x2ZS9tYWluL2NvbmZpZy5qc29uJyk7CiAgICAgICAgY29uc3QgaiA9IGF3YWl0IHIuanNvbigpOwogICAgICAgIGRpYWcgKz0gJyBbJyArIGguc3BsaXQoJy8vJylbMV0gKyAnIHR5cGU9JyArIGoubW9kZWxfdHlwZSArICcgYXJjaD0nICsgSlNPTi5zdHJpbmdpZnkoai5hcmNoaXRlY3R1cmVzKSArICddJzsKICAgICAgfSBjYXRjaCAoZSl7IGRpYWcgKz0gJyBbJyArIGguc3BsaXQoJy8vJylbMV0gKyAnIGZhaWxdJzsgfQogICAgfQogICAgdHJ5IHsKICAgICAgY29uc3QgdyA9IGF3YWl0IHNlbGYuZmV0Y2goJ2h0dHBzOi8vemgwaGVsbG8uZ2l0aHViLmlvL2dlc3R1cmUtY2hyaXN0bWFzLXRyZWUvdGVsZXByb21wdGVyL2Fzc2V0cy9vcnQvb3J0LXdhc20tc2ltZC53YXNtJyk7CiAgICAgIGNvbnN0IGJ1ZiA9IGF3YWl0IHcuYXJyYXlCdWZmZXIoKTsKICAgICAgZGlhZyArPSAnIFt3YXNtICcgKyB3LnN0YXR1cyArICcgJyArIGJ1Zi5ieXRlTGVuZ3RoICsgJ0JdJzsKICAgIH0gY2F0Y2ggKGUpeyBkaWFnICs9ICcgW3dhc20gZmFpbF0nOyB9CiAgICB0aHJvdyBuZXcgRXJyb3IoU3RyaW5nKGxhc3RFcnIgJiYgbGFzdEVyci5tZXNzYWdlIHx8IGxhc3RFcnIpICsgZGlhZyk7CiAgfQogIHNlbGYucG9zdE1lc3NhZ2UoeyB0eXBlOiAncmVhZHknIH0pOwp9CgpzZWxmLm9ubWVzc2FnZSA9IGFzeW5jIChlKSA9PiB7CiAgY29uc3QgbSA9IGUuZGF0YSB8fCB7fTsKICBpZiAobS50eXBlID09PSAnaW5pdCcpewogICAgdHJ5IHsgYXdhaXQgaW5pdCgpOyB9CiAgICBjYXRjaCAoZXJyKXsgc2VsZi5wb3N0TWVzc2FnZSh7IHR5cGU6ICdlcnJvcicsIHN0YWdlOiAn5qih5Z6L5Yqg6L29JywgbWVzc2FnZTogU3RyaW5nKGVyciAmJiBlcnIubWVzc2FnZSB8fCBlcnIpLnNsaWNlKDAsIDIwMCkgfSk7IH0KICAgIHJldHVybjsKICB9CiAgaWYgKG0udHlwZSA9PT0gJ2F1ZGlvJyl7CiAgICBpZiAoIXRyYW5zY3JpYmVyIHx8IGJ1c3kpIHJldHVybjsKICAgIGJ1c3kgPSB0cnVlOwogICAgdHJ5IHsKICAgICAgY29uc3Qgb3V0ID0gYXdhaXQgdHJhbnNjcmliZXIobS5hdWRpbywgeyBsYW5ndWFnZTogJ2NoaW5lc2UnLCB0YXNrOiAndHJhbnNjcmliZScgfSk7CiAgICAgIHNlbGYucG9zdE1lc3NhZ2UoeyB0eXBlOiAncmVzdWx0JywgaWQ6IG0uaWQsIHRleHQ6IChvdXQgJiYgb3V0LnRleHQpIHx8ICcnIH0pOwogICAgfSBjYXRjaCAoZXJyKXsKICAgICAgc2VsZi5wb3N0TWVzc2FnZSh7IHR5cGU6ICdlcnJvcicsIHN0YWdlOiAn5o6o55CGJywgbWVzc2FnZTogU3RyaW5nKGVyciAmJiBlcnIubWVzc2FnZSB8fCBlcnIpLnNsaWNlKDAsIDIwMCkgfSk7CiAgICB9IGZpbmFsbHkgeyBidXN5ID0gZmFsc2U7IH0KICB9Cn07Cg==",{type:"module"});
   }catch(e){
     ondevFail("引擎加载", e);
     return;
@@ -1429,6 +1477,7 @@ function loadOndevice(auto){
       if(txt){
         lastAsrText=txt;
         renderAsrTestInfo();
+        showHeard(txt);   /* 无论匹配成不成，先让用户看到「听到了什么」 */
         if(ondevState==="active") matchASR(txt);   /* 结果喂现有匹配入口，推进判定不变 */
       }
       /* 实时跟读衔接：还在说话就立刻发下一轮；停顿定版在等就补发定版轮 */
@@ -1474,6 +1523,7 @@ function loadOndevice(auto){
        停顿（静音达到定版门槛，默认 500ms、提前档更短）发最后一轮定版推理，按现有判定推进；
        发音频前先查增量：比上一轮新增不足 0.3 秒就跳过，防空转（定版轮不查增量，确保句尾能定版） ---- */
 let odSpkStart=0, odSilStart=0, odSegFired=false, odLastSentAbs=0, odFinalPending=false;
+let odLastSentAt=0, odFbCheck=0;   /* 上次真正送出识别的时刻 / 兜底发送上次检查时刻 */
 function ondevResetSegment(){
   odSpkStart=0; odSilStart=0; odSegFired=false; odFinalPending=false;
   odLastSentAbs=sentenceStartAbs;
@@ -1483,9 +1533,13 @@ function ondevSendAudio(force){
   if(!force&&totalWritten-odLastSentAbs<4800) return;   /* 新增音频不足 0.3 秒（16kHz×0.3），跳过本轮 */
   const audio=getSentenceAudio();
   if(!audio) return;
+  /* 发送前查能量：整段近零说明麦克风没在出声（ctx 挂起/被静音），送了也白送，
+     直接拦下并在设置里显示「麦克风无信号」，让断点可见 */
+  let esum=0; for(let i=0;i<audio.length;i++) esum+=audio[i]*audio[i];
+  if(Math.sqrt(esum/audio.length)<0.0008){ renderAsrTestInfo(); return; }
   const s=FLAT[cur];
   const id=++odReqSeq;
-  odBusy=true; odBusyId=id; odLastSentAbs=totalWritten;
+  odBusy=true; odBusyId=id; odLastSentAbs=totalWritten; odLastSentAt=performance.now();
   try{
     odWorker.postMessage({type:"audio", id:id, audio:audio, prompt:s?s.text:""}, [audio.buffer]);
   }catch(e){ odBusy=false; }
@@ -1494,6 +1548,12 @@ function ondevVadTick(now){
   if(ondevState!=="active"||!odWorker) return;
   if(!inRun||paused||finished||prefs.mode!=="smart") return;
   if(noiseFloor===null) return;
+  /* 发送兜底：不依赖 VAD 的说话判定——每 1.5 秒查一次，Worker 空闲且最近 1 秒音频
+     能量超过噪声底×1.5 就补发一轮，轻声被 VAD 漏掉时也不会永远不识别 */
+  if(now-odFbCheck>=1500){
+    odFbCheck=now;
+    if(!odBusy&&!odSpkStart&&recentRMS(1)>(noiseFloor||0.008)*1.5) ondevSendAudio(true);
+  }
   if(curRMS>speechThreshold()){
     if(!odSpkStart){ odSpkStart=now; odSegFired=false; odFinalPending=false; }
     odSilStart=0;
@@ -1514,16 +1574,23 @@ function ondevDownloaded(){
   try{ return localStorage.getItem("teleprompter-ondev-v1")==="1"; }catch(e){ return false; }
 }
 function maybeAutoLoadOndev(){
-  if(ondevState==="idle"&&ondevDownloaded()) loadOndevice(true);
+  /* 自动加载只针对未开始 / 上次失败；用户手动关掉的（off）不强行拉起 */
+  if(ondevState==="idle"||ondevState==="failed") loadOndevice(true);
 }
 function onAsrGaveUp(){
-  /* 云端重试耗尽：模型下过就自动接管；没下过只提示一次去设置启用 */
-  if(ondevDownloaded()){ loadOndevice(true); return; }
-  if(!ondevHintShown){ ondevHintShown=true; toast("可在设置里启用端侧识别，不依赖云端语音服务",4200); }
+  /* 云端重试耗尽：端侧自动接管（默认已在后台加载，这里兜底再拉一次并尝试激活） */
+  maybeAutoLoadOndev();
+  maybeActivateOndev();
 }
 function maybeActivateOndev(){
-  if(ondevState==="ready"&&inRun&&!paused&&prefs.mode==="smart"&&(!asrSupported()||asrDegraded||asrGaveUp)){
+  /* 端侧是默认主识别：只要就绪且在智能跟读模式就接管，不再等云端先失败。
+     之前必须云端先降级才肯激活、且降级那一刻没人调用这里，Worker 会永远停在 ready、
+     结果永远进不了 matchASR——这就是「已启用却识别不到声音」的根因。 */
+  if(ondevState==="ready"&&inRun&&prefs.mode==="smart"){
     ondevState="active";
+    stopASR();          /* 端侧接管后停掉云端识别，避免两路结果互相干扰 */
+    odBusy=false;
+    ondevResetSegment();
     updateOndevUI();
     updateModeLabel();
   }
@@ -1542,15 +1609,29 @@ function ensureEngines(){
     stopASR(); clearAsrRetry();
     if(ondevState==="active"){ ondevState="ready"; odBusy=false; updateOndevUI(); }
   }
-  /* 端侧：云端彻底不可用且模型下过时自动接管；已就绪则按需激活 */
-  if(prefs.mode==="smart"&&(!asrSupported()||asrGaveUp)) maybeAutoLoadOndev();
+  /* 端侧默认自动加载：智能跟读模式下直接拉起（后台加载，不阻塞彩排），就绪即接管跟读 */
+  if(prefs.mode==="smart") maybeAutoLoadOndev();
   maybeActivateOndev();
   updateListenLabel();
 }
 
 /* ================= 主循环 ================= */
+let wdLastCheck=0, wdLastWritten=0;
 setInterval(()=>{
   const now=performance.now();
+  /* 每秒看门狗：ctx 被系统挂起就唤醒（挂起时采集回调不跑、识别永远没声音）；
+     采集写入量 1 秒没动 = 回调停转，标记无信号给设置面板看 */
+  if(now-wdLastCheck>=1000){
+    wdLastCheck=now;
+    if(micStream&&audioCtx){
+      if(audioCtx.state==="suspended"){ try{ const rp=audioCtx.resume(); if(rp&&rp.catch) rp.catch(()=>{}); }catch(e){} }
+      wdStalled=(totalWritten===wdLastWritten);
+      wdLastWritten=totalWritten;
+    }else{
+      wdStalled=false; wdLastWritten=totalWritten;
+    }
+    if($("sheet-settings").classList.contains("on")) renderAsrTestInfo();
+  }
   micTick(now);
   if(inRun&&!finished){
     updateClock();
@@ -1594,6 +1675,7 @@ function beginRun(fromStart){
   lastBlockKey="";
   inRun=true;
   showView("view-run");
+  if(audioCtx&&audioCtx.state==="suspended"){ try{ const rp=audioCtx.resume(); if(rp&&rp.catch) rp.catch(()=>{}); }catch(e){} }   /* 进运行屏再唤醒一次，保证采集回调在跑 */
   $("btn-pause").textContent="暂停";
   renderSentence();
   resetSentenceClock();
@@ -1739,6 +1821,7 @@ $("btn-ondevice-off").addEventListener("click",()=>{
   if(ondevState==="ready"||ondevState==="active"){
     ondevState="off"; odBusy=false; updateOndevUI(); updateModeLabel();
     toast("端侧识别已关闭");
+    ensureEngines();   /* 端侧关掉后把云端识别重新拉起来，别两边都不跟读 */
   }
 });
 /* 识别测试：独立的一次性识别实例，只报结果，不碰主识别与推进 */
@@ -1819,6 +1902,7 @@ renderSens();
 renderLead();
 renderAsrTestInfo();
 updateOndevUI();
+loadOndevice(true);   /* 端侧识别默认自动启用：页面打开就在后台加载，不用用户去点、去等下载 */
 syncSettings();
 applyOrient();
 updateModeLabel();
