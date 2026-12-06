@@ -53,20 +53,15 @@ async function init(){
       self.postMessage({ type: 'progress', pct: Math.round(p.progress) });
     }
   };
-  env.remoteHost = 'https://hf-mirror.com';
   const hosts = ['https://hf-mirror.com', 'https://huggingface.co'];
   let lastErr = null;
   for (const host of hosts){
     env.remoteHost = host;
-    // Prefer WebGPU for realtime speed; fall back to WASM.
-    for (const dev of ['webgpu', 'wasm']){
-      try {
-        transcriber = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { quantized: true, device: dev, progress_callback: progress });
-        lastErr = null;
-        break;
-      } catch (e){ lastErr = e; transcriber = null; }
-    }
-    if (transcriber) break;
+    try {
+      transcriber = await pipeline('automatic-speech-recognition', 'Xenova/whisper-base', { quantized: true, progress_callback: progress });
+      lastErr = null;
+      break;
+    } catch (e){ lastErr = e; transcriber = null; }
   }
   if (!transcriber) throw lastErr || new Error('pipeline init failed');
   self.postMessage({ type: 'ready' });
