@@ -504,6 +504,14 @@
     <div style="font-size:12px;color:var(--dim);margin-top:6px;line-height:1.5">点「测试识别」后随便说一句话，这里会显示接口、最近错误和识别到的文字，出问题截图发我看。</div>
   </div>
   <div class="set-row">
+    <div class="lab">端侧识别</div>
+    <div class="rowflex">
+      <button class="btn small" id="btn-ondevice" type="button">启用端侧识别（下载约80MB，仅一次）</button>
+      <button class="btn small ghost" id="btn-ondevice-off" type="button" style="display:none">关闭端侧</button>
+    </div>
+    <div id="ondevice-info" style="font-size:13px;color:var(--dim);margin-top:10px;line-height:1.7">在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务，国内直连可用。首次启用下载约 80MB 模型，只下一次，之后从缓存秒开。</div>
+  </div>
+  <div class="set-row">
     <div class="lab">自动滚动语速</div>
     <div class="rowflex">
       <input type="range" id="set-speed" min="0.75" max="1.35" step="0.05" value="1" />
@@ -785,7 +793,8 @@ function syncSettings(){
 function updateModeLabel(){
   let label=modeName(prefs.mode);
   if(prefs.mode==="smart"){
-    if(!asrSupported()) label="停顿跳句（识别不可用）";
+    if(ondevState==="active") label="智能跟读（端侧）";
+    else if(!asrSupported()) label="停顿跳句（识别不可用）";
     else if(asrDegraded){
       const errSuffix=(lastAsrError&&lastAsrError!=="（暂无）")?("·"+lastAsrError):"";
       label=asrGaveUp?("停顿跳句（识别不可用"+errSuffix+"）"):("停顿跳句（识别重试中"+errSuffix+"）");
@@ -901,6 +910,7 @@ function renderCurrentHighlight(hitSet){
 function resetSentenceClock(){
   sentenceShownAt=performance.now();
   lockUntil=performance.now()+500;
+  sentenceStartAbs=totalWritten;   /* 端侧识别只听本句开始以来的音频 */
   vadReset();
   asrResetMatch();
 }
@@ -981,6 +991,16 @@ async function startMic(){
     const src=audioCtx.createMediaStreamSource(micStream);
     analyser=audioCtx.createAnalyser(); analyser.fftSize=2048;
     src.connect(analyser);
+    /* 端侧识别采集：同一路麦克风分接，降采样到 16kHz 单声道写入环形缓冲；失败不影响 VAD */
+    try{
+      const proc=audioCtx.createScriptProcessor(4096,1,1);
+      const mute=audioCtx.createGain(); mute.gain.value=0;
+      src.connect(proc); proc.connect(mute); mute.connect(audioCtx.destination);
+      sentenceStartAbs=totalWritten;
+      proc.onaudioprocess=e=>{
+        try{ pushAudio(e.inputBuffer.getChannelData(0), audioCtx.sampleRate); }catch(err){}
+      };
+    }catch(e){ /* 采集节点建不起来时端侧识别无音频可用，VAD 照常 */ }
   }catch(e){ /* 无分析器时音量条不动，VAD 不可用 */ }
   calibSamples=[]; calibStart=performance.now(); noiseFloor=null;
   $("mic-state").textContent="麦克风已开启，对着手机说一句话试试，音量条会动。";
@@ -1081,7 +1101,7 @@ let asrGaveUp=false;                /* 重试次数用尽，不再重试 */
 let asrRetryCount=0, asrRetryTimer=null;
 let asrLangIdx=0, asrLangRestart=false;
 function asrSupported(){ return !!SR; }
-function asrAlive(){ return asrSupported() && !asrDegraded; }
+function asrAlive(){ return (asrSupported() && !asrDegraded) || ondevState==="active"; }
 function asrResetMatch(){
   /* 水位隔离：只认水位之后新产生的 final 文本，旧句的词不污染新句 */
   asrBase=asrFinalBuf.length; asrRatio=0; asrTailDone=false; asrHitSet=new Set();
@@ -1093,7 +1113,7 @@ function resetAsrHealth(){
 }
 function scheduleAsrRetry(){
   if(asrRetryTimer||asrGaveUp||!asrSupported()) return;
-  if(asrRetryCount>=6){ asrGaveUp=true; updateModeLabel(); return; }
+  if(asrRetryCount>=6){ asrGaveUp=true; updateModeLabel(); onAsrGaveUp(); return; }
   asrRetryTimer=setTimeout(()=>{
     asrRetryTimer=null;
     if(!inRun||finished||prefs.mode!=="smart"||!asrDegraded) return;
@@ -1135,6 +1155,7 @@ function startASR(isRetry){
       if(heard) lastAsrText=heard;
       renderAsrTestInfo();
       recoverASR();   /* 任何一次识别结果：恢复智能跟读并清零计数 */
+      if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); updateModeLabel(); }   /* 云端恢复优先云端，端侧停推理省电 */
       if(asrFinalBuf.length>8000){
         const cut=asrFinalBuf.length-4000;
         asrFinalBuf=asrFinalBuf.slice(cut);
@@ -1180,7 +1201,8 @@ function renderAsrTestInfo(){
   el.innerHTML=
     "接口："+(asrSupported()?"存在（SpeechRecognition 可用）":"不存在（两个接口都没有）")+"<br>"+
     "最近错误："+esc(lastAsrError)+"<br>"+
-    "最近识别："+(lastAsrText?esc(lastAsrText):"（暂无）");
+    "最近识别："+(lastAsrText?esc(lastAsrText):"（暂无）")+"<br>"+
+    "端侧识别："+esc(ondevState)+(ondevErr?("<br>端侧错误："+esc(ondevErr)):"");
 }
 function matchASR(effText){
   const s=FLAT[cur];
@@ -1214,6 +1236,178 @@ function matchASR(effText){
   }
 }
 
+/* ================= 端侧识别（Whisper 本地推理，不依赖云端语音服务） ================= */
+const MODEL_ID="Xenova/whisper-base";   /* 日后换模型只改这一处 */
+const ONDEV_CDN="https://cdn.jsdelivr.net/npm/@xenova/transformers@2.17.2/dist/transformers.min.js";
+let ondevState="idle";        /* idle | loading | ready | active | off | failed */
+let ondevPipe=null, ondevBusy=false, ondevErr="", ondevHintShown=false, ondevInferErrs=0;
+
+/* ---- 音频环形缓冲：16kHz 单声道 Float32，保留最近 12 秒 ---- */
+const RB_CAP=16000*12;
+const ringBuf=new Float32Array(RB_CAP);
+let ringCount=0, totalWritten=0, sentenceStartAbs=0;
+let rsPending=new Float32Array(0), rsPhase=0;
+function pushAudio(input, srcRate){
+  if(!input||!input.length||!srcRate) return;
+  const merged=new Float32Array(rsPending.length+input.length);
+  merged.set(rsPending); merged.set(input, rsPending.length);
+  const step=srcRate/16000;
+  let pos=rsPhase;
+  while(pos+1<merged.length){
+    const i0=Math.floor(pos), frac=pos-i0;
+    ringBuf[totalWritten%RB_CAP]=merged[i0]*(1-frac)+merged[i0+1]*frac;
+    totalWritten++;
+    if(ringCount<RB_CAP) ringCount++;
+    pos+=step;
+  }
+  const consumed=Math.floor(pos);
+  rsPending=merged.slice(consumed);
+  rsPhase=pos-consumed;
+}
+function getSentenceAudio(){
+  /* 本句开始以来的音频，最长取最近 8 秒；不足 0.5 秒不推理 */
+  const availStart=totalWritten-ringCount;
+  const start=Math.max(sentenceStartAbs, availStart, totalWritten-16000*8);
+  const n=totalWritten-start;
+  if(n<8000) return null;
+  const out=new Float32Array(n);
+  for(let i=0;i<n;i++) out[i]=ringBuf[(start+i)%RB_CAP];
+  return out;
+}
+
+/* ---- UI ---- */
+function updateOndevUI(pct){
+  const b=$("btn-ondevice"), info=$("ondevice-info"), off=$("btn-ondevice-off");
+  if(!b) return;
+  if(off) off.style.display=(ondevState==="ready"||ondevState==="active")?"":"none";
+  if(ondevState==="loading"){
+    b.disabled=true;
+    b.textContent="正在下载模型… "+(pct!=null?pct:0)+"%";
+    if(info) info.textContent="正在下载 Whisper 模型（约 80MB），只下这一次，之后走浏览器缓存。";
+  }else if(ondevState==="ready"||ondevState==="active"){
+    b.disabled=false;
+    b.textContent=ondevState==="active"?"端侧识别已启用（运行中）":"端侧识别已启用";
+    if(info) info.textContent=ondevState==="active"
+      ?"正在本机识别你的声音，念到句尾自动跳句，不走任何云端服务。"
+      :"模型已就绪：云端识别不可用时会自动接管跟读。";
+  }else if(ondevState==="off"){
+    b.disabled=false;
+    b.textContent="端侧识别已关闭（点此重新启用）";
+    if(info) info.textContent="模型还在缓存里，重新启用不用再下载。";
+  }else if(ondevState==="failed"){
+    b.disabled=false;
+    b.textContent="端侧识别加载失败，点此重试";
+    if(info) info.textContent="最近错误："+(ondevErr||"未知错误");
+  }else{
+    b.disabled=false;
+    b.textContent="启用端侧识别（下载约80MB，仅一次）";
+    if(info) info.textContent="在本机跑 Whisper 模型识别中文，不依赖谷歌 / 微软的云端语音服务，国内直连可用。首次启用下载约 80MB 模型，只下一次，之后从缓存秒开。";
+  }
+}
+
+/* ---- 加载：jsdelivr 取引擎，hf-mirror 优先取模型，失败回退官方源再试一次 ---- */
+function loadTransformersLib(){
+  return new Promise((res,rej)=>{
+    if(window.Transformers) return res();
+    const sc=document.createElement("script");
+    sc.src=ONDEV_CDN;
+    sc.onload=()=>res();
+    sc.onerror=()=>rej(new Error("引擎脚本加载失败"));
+    document.head.appendChild(sc);
+  });
+}
+async function loadOndevice(auto){
+  if(ondevState==="loading"||ondevState==="ready"||ondevState==="active") return;
+  ondevState="loading"; ondevErr=""; updateOndevUI(0);
+  try{
+    await loadTransformersLib();
+    const T=window.Transformers;
+    if(!T||!T.pipeline) throw new Error("引擎初始化失败");
+    T.env.allowLocalModels=false;
+    T.env.useBrowserCache=true;   /* 模型只下载一次 */
+    const files={};
+    const cb=info=>{
+      if(info&&info.status==="progress"&&info.file){
+        files[info.file]={loaded:info.loaded||0,total:info.total||0,pct:info.progress||0};
+        let ld=0,tt=0,any=false,pctSum=0; const ks=Object.keys(files);
+        ks.forEach(k=>{ pctSum+=files[k].pct; if(files[k].total>0){ any=true; ld+=files[k].loaded; tt+=files[k].total; } });
+        updateOndevUI(any&&tt>0?Math.round(ld/tt*100):Math.round(pctSum/Math.max(1,ks.length)));
+      }
+    };
+    let pipe=null,lastErr=null;
+    const hosts=["https://hf-mirror.com","https://huggingface.co"];
+    for(let hi=0;hi<hosts.length&&!pipe;hi++){
+      try{
+        T.env.remoteHost=hosts[hi];
+        pipe=await T.pipeline("automatic-speech-recognition",MODEL_ID,{quantized:true,progress_callback:cb});
+      }catch(e){ lastErr=e; }
+    }
+    if(!pipe) throw lastErr||new Error("模型加载失败");
+    ondevPipe=pipe;
+    ondevState="ready";
+    try{ localStorage.setItem("teleprompter-ondev-v1","1"); }catch(e){}
+    updateOndevUI(100);
+    updateModeLabel();
+    maybeActivateOndev();
+    if(!auto) toast("端侧识别已启用");
+  }catch(e){
+    ondevState="failed";
+    ondevErr=(e&&e.message)||String(e);
+    updateOndevUI();
+    renderAsrTestInfo();
+    toast("端侧识别加载失败，已继续停顿跳句");
+  }
+}
+function ondevDownloaded(){
+  try{ return localStorage.getItem("teleprompter-ondev-v1")==="1"; }catch(e){ return false; }
+}
+function maybeAutoLoadOndev(){
+  if(ondevState==="idle"&&ondevDownloaded()) loadOndevice(true);
+}
+function onAsrGaveUp(){
+  /* 云端重试耗尽：模型下过就自动接管；没下过只提示一次去设置启用 */
+  if(ondevDownloaded()){ loadOndevice(true); return; }
+  if(!ondevHintShown){ ondevHintShown=true; toast("可在设置里启用端侧识别，不依赖云端语音服务",4200); }
+}
+function maybeActivateOndev(){
+  if(ondevState==="ready"&&inRun&&!paused&&prefs.mode==="smart"&&(!asrSupported()||asrDegraded||asrGaveUp)){
+    ondevState="active";
+    updateOndevUI();
+    updateModeLabel();
+  }
+}
+
+/* ---- 推理节奏：每 1200ms 一轮，推理中跳过本轮不排队；结果喂现有 matchASR 同一入口 ---- */
+function ondevTick(){
+  maybeActivateOndev();
+  if(ondevState!=="active"||ondevBusy||!ondevPipe) return;
+  if(!inRun||paused||finished||prefs.mode!=="smart") return;
+  const audio=getSentenceAudio();
+  if(!audio) return;
+  ondevBusy=true;
+  ondevPipe(audio,{language:"chinese",task:"transcribe"}).then(out=>{
+    ondevBusy=false; ondevInferErrs=0;
+    const txt=(out&&typeof out.text==="string")?out.text:"";
+    if(txt){
+      lastAsrText=txt;
+      renderAsrTestInfo();
+      if(ondevState==="active") matchASR(txt);   /* 当作 interim 文本，推进判定沿用现有保守参数 */
+    }
+  }).catch(err=>{
+    ondevBusy=false;
+    ondevErr=(err&&err.message)||String(err);
+    renderAsrTestInfo();
+    ondevInferErrs++;
+    if(ondevInferErrs>=3){
+      ondevInferErrs=0;
+      ondevState="ready";
+      updateOndevUI(); updateModeLabel();
+      toast("端侧识别加载失败，已继续停顿跳句");
+    }
+  });
+}
+setInterval(ondevTick,1200);
+
 /* ================= 引擎调度 ================= */
 function ensureEngines(){
   if(!inRun) return;
@@ -1225,7 +1419,11 @@ function ensureEngines(){
     }else stopASR();
   }else{
     stopASR(); clearAsrRetry();
+    if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); }
   }
+  /* 端侧：云端彻底不可用且模型下过时自动接管；已就绪则按需激活 */
+  if(prefs.mode==="smart"&&(!asrSupported()||asrGaveUp)) maybeAutoLoadOndev();
+  maybeActivateOndev();
   updateListenLabel();
 }
 
@@ -1304,6 +1502,7 @@ function finish(){
   finished=true; inRun=false;
   const total=elapsedSec();
   stopASR(); resetAsrHealth();
+  if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); }
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   $("end-total").textContent=fmt(total);
   const d=Math.round(total-600);
@@ -1398,7 +1597,17 @@ $("btn-pause").addEventListener("click",()=>setPaused(!paused));
 $("btn-toc").addEventListener("click",()=>{ buildTOC(); openSheet("sheet-toc"); });
 $("btn-quick").addEventListener("click",()=>{ quickWasPaused=paused; setPaused(true); openSheet("sheet-quick"); });
 $("btn-hint-x").addEventListener("click",()=>{ $("rotate-hint").style.display="none"; });
-$("btn-settings").addEventListener("click",()=>{ renderAsrTestInfo(); openSheet("sheet-settings"); });
+$("btn-settings").addEventListener("click",()=>{ renderAsrTestInfo(); updateOndevUI(); openSheet("sheet-settings"); });
+$("btn-ondevice").addEventListener("click",()=>{
+  if(ondevState==="off"){ ondevState="ready"; updateOndevUI(); maybeActivateOndev(); return; }
+  loadOndevice(false);
+});
+$("btn-ondevice-off").addEventListener("click",()=>{
+  if(ondevState==="ready"||ondevState==="active"){
+    ondevState="off"; updateOndevUI(); updateModeLabel();
+    toast("端侧识别已关闭");
+  }
+});
 /* 识别测试：独立的一次性识别实例，只报结果，不碰主识别与推进 */
 let testRecog=null;
 $("btn-asr-test").addEventListener("click",()=>{
@@ -1428,6 +1637,7 @@ $("btn-asr-test").addEventListener("click",()=>{
 $("sheet-mask").addEventListener("click",closeSheets);
 $("btn-quit").addEventListener("click",()=>{
   closeSheets(); inRun=false; stopASR(); resetAsrHealth();
+  if(ondevState==="active"){ ondevState="ready"; updateOndevUI(); }
   if(wakeLock){ try{ wakeLock.release(); }catch(e){} wakeLock=null; }
   showView("view-start");
 });
@@ -1474,6 +1684,7 @@ renderChecklist($("pre-list"),PRE);
 renderModes();
 renderSens();
 renderAsrTestInfo();
+updateOndevUI();
 syncSettings();
 applyOrient();
 updateModeLabel();
