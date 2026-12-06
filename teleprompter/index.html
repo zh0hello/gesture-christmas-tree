@@ -279,8 +279,11 @@
     }
     #view-run .topbar{ grid-area:top; flex-wrap:wrap; }
     #view-run .topbar2{ grid-area:top2; }
-    #view-run .actbar{ grid-area:act; font-size:clamp(20px,4.4vh,28px); }
-    #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; }
+    #view-run .actbar{ grid-area:act; font-size:22px; line-height:1.5; align-self:start; }
+    #view-run .actbar .act-next{ font-size:17px; }
+    #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; gap:10px; justify-content:center; }
+    #view-run .s-cur{ font-size:calc(var(--fs) * 1.4); line-height:1.35; }
+    #view-run .s-prev:empty, #view-run .s-next:empty{ display:none; min-height:0; }
     #view-run .segbar{ grid-area:seg; margin:22px 14px 0; width:auto; max-width:none; }
     #view-run .seg-labels{ grid-area:seglab; margin:20px 14px 0; width:auto; max-width:none; }
     #view-run .controls{ grid-area:ctl; flex-wrap:wrap; margin:0; width:auto; max-width:none; }
@@ -310,8 +313,12 @@
   }
   body.rot-cw #view-run .topbar, body.rot-ccw #view-run .topbar{ grid-area:top; flex-wrap:wrap; }
   body.rot-cw #view-run .topbar2, body.rot-ccw #view-run .topbar2{ grid-area:top2; }
-  body.rot-cw #view-run .actbar, body.rot-ccw #view-run .actbar{ grid-area:act; font-size:clamp(20px,4.4vh,28px); }
-  body.rot-cw #view-run .stage, body.rot-ccw #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; }
+  body.rot-cw #view-run .actbar, body.rot-ccw #view-run .actbar{ grid-area:act; font-size:22px; line-height:1.5; align-self:start; }
+  body.rot-cw #view-run .actbar .act-next, body.rot-ccw #view-run .actbar .act-next{ font-size:17px; }
+  body.rot-cw #view-run .stage, body.rot-ccw #view-run .stage{ grid-area:stage; height:100%; padding:14px 20px; gap:10px; justify-content:center; }
+  body.rot-cw #view-run .s-cur, body.rot-ccw #view-run .s-cur{ font-size:calc(var(--fs) * 1.4); line-height:1.35; }
+  body.rot-cw #view-run .s-prev:empty, body.rot-cw #view-run .s-next:empty,
+  body.rot-ccw #view-run .s-prev:empty, body.rot-ccw #view-run .s-next:empty{ display:none; min-height:0; }
   body.rot-cw #view-run .segbar, body.rot-ccw #view-run .segbar{ grid-area:seg; margin:22px 14px 0; width:auto; max-width:none; }
   body.rot-cw #view-run .seg-labels, body.rot-ccw #view-run .seg-labels{ grid-area:seglab; margin:20px 14px 0; width:auto; max-width:none; }
   body.rot-cw #view-run .controls, body.rot-ccw #view-run .controls{ grid-area:ctl; flex-wrap:wrap; margin:0; width:auto; max-width:none; }
@@ -350,7 +357,7 @@
     <div class="sec-title">字号</div>
     <div class="slider-row">
       <span style="font-size:14px;color:var(--dim)">当前句</span>
-      <input type="range" id="font-range" min="30" max="72" step="1" value="40" />
+      <input type="range" id="font-range" min="30" max="80" step="1" value="40" />
       <output class="mono" id="font-out">40px</output>
     </div>
 
@@ -433,7 +440,7 @@
   <div class="set-row">
     <div class="lab">当前句字号</div>
     <div class="rowflex">
-      <input type="range" id="set-font" min="30" max="72" step="1" value="40" />
+      <input type="range" id="set-font" min="30" max="80" step="1" value="40" />
       <output class="mono" id="set-font-out" style="color:var(--accent);min-width:48px;text-align:right">40px</output>
     </div>
   </div>
